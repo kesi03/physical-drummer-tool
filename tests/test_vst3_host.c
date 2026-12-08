@@ -64,6 +64,9 @@ int main(int argc, char **argv)
     path = argv[1];
 
     lib = lib_load(path);
+#ifndef _WIN32
+    if (!lib) printf("dlopen error: %s\n", dlerror());
+#endif
     CHECK(lib != NULL, "dlopen .vst3 binary");
     if (!lib) return 1;
     get_factory = (VST3FactoryProc)lib_sym(lib, "GetPluginFactory");

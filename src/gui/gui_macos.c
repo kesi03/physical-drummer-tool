@@ -5,10 +5,23 @@
  * editor. No Objective-C source files.
  */
 
-#include <Foundation/Foundation.h>
+/* Pure C: <Foundation/Foundation.h> needs Objective-C mode (@interface),
+ * so pull only CoreGraphics/CoreFoundation (C APIs) and reproduce the
+ * handful of AppKit geometry/BOOL typedefs with identical layout. */
 #include <CoreGraphics/CoreGraphics.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
+
+typedef CGPoint NSPoint;
+typedef CGSize NSSize;
+typedef CGRect NSRect;
+typedef _Bool BOOL;
+#define YES 1
+#define NO 0
+#ifndef nil
+#define nil NULL
+#endif
 
 #include "pd_gui_internal.h"
 

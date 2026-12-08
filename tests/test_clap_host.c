@@ -38,9 +38,10 @@ typedef struct MemStream
     size_t len, cap, pos;
 } MemStream;
 
-static int64_t mem_write(const clap_ostream_t *stream, const void *buf, size_t size)
+static int64_t mem_write(const clap_ostream_t *stream, const void *buf, uint64_t size_)
 {
     MemStream *m = (MemStream *)stream->ctx;
+    size_t size = (size_t)size_;
     if (m->len + size > m->cap)
     {
         size_t nc = (m->len + size) * 2 + 64;
@@ -54,10 +55,11 @@ static int64_t mem_write(const clap_ostream_t *stream, const void *buf, size_t s
     return (int64_t)size;
 }
 
-static int64_t mem_read(const clap_istream_t *stream, void *buf, size_t size)
+static int64_t mem_read(const clap_istream_t *stream, void *buf, uint64_t size_)
 {
     MemStream *m = (MemStream *)stream->ctx;
     size_t avail, n;
+    size_t size = (size_t)size_;
     if (m->pos >= m->len) return 0;
     avail = m->len - m->pos;
     n = size < avail ? size : avail;
@@ -188,6 +190,9 @@ int main(int argc, char **argv)
     path = argv[1];
 
     lib = lib_load(path);
+#ifndef _WIN32
+    if (!lib) printf("dlopen error: %s\n", dlerror());
+#endif
     CHECK(lib != NULL, "dlopen .clap");
     if (!lib) return 1;
     entry = (const clap_plugin_entry_t *)lib_sym(lib, "clap_entry");

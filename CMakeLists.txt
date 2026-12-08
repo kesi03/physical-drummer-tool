@@ -26,6 +26,10 @@ add_library(pd_core STATIC
   src/pd_params.c
   src/pd_instance.c)
 target_include_directories(pd_core PUBLIC src)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # editor + DSP use log/exp/sqrt; without libm, dlopen(RTLD_NOW) fails
+  target_link_libraries(pd_core PUBLIC m)
+endif()
 # the vendored headers use C99 designated initialisers etc; make sure the
 # compiler stays in C11 mode for them
 set_target_properties(pd_core PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
