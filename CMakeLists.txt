@@ -115,7 +115,7 @@ if(PD_BUILD_PLUGIN)
       COMMENT "Staging PhysicalDrummer.clap and PhysicalDrummer.vst3 (Windows bundle)")
   elseif(APPLE)
     target_link_libraries(physical_drummer_plugin PRIVATE
-      "-framework Cocoa" "-framework CoreGraphics" "-framework CoreFoundation" "-lobjc")
+      "-framework Cocoa" "-framework CoreGraphics" "-framework CoreFoundation" "-framework Foundation")
     set_target_properties(physical_drummer_plugin PROPERTIES
       MACOSX_BUNDLE TRUE
       BUNDLE_EXTENSION "clap"
