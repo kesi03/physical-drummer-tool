@@ -15,15 +15,15 @@
 /* ---- shared layout (logical pixels, draw + hit-testing agree) ---- */
 /* Header: title row, then Name, Category, Programme rows. */
 #define ED_TITLE_Y       8
-#define ED_HDR_NAME_X    84
+#define ED_HDR_NAME_X    96
 #define ED_HDR_NAME_Y    32
 #define ED_HDR_NAME_W    330
 #define ED_HDR_NAME_H    26
-#define ED_CAT_X         84
+#define ED_CAT_X         96
 #define ED_CAT_Y         64
 #define ED_CAT_W         330
 #define ED_CAT_H         26
-#define ED_PROG_X        84
+#define ED_PROG_X        96
 #define ED_PROG_Y        96
 #define ED_PROG_W        330
 #define ED_PROG_H        26
