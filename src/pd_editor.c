@@ -1124,27 +1124,96 @@ static int ed_hit_pad(float lx, float ly)
     return -1;
 }
 
+/* Guess the Physical Designer family from the pad's current design
+   (firmware pdGuessFamily/pdFromDesign). */
+static int ed_guess_family(const PDDesignSlot *d)
+{
+    int k = d->kind;
+    if (k == 17) return 1;
+    if (k == 16) return d->geo.material >= 4 ? 2 : 0;
+    if (k == 4 || k == 5 || k == 6) return 1;
+    if (k == 9) return 2;
+    if (k == 3 || k == 8 || k == 10 || k == 13 || k == 14 || k == 15) return 3;
+    return 0;
+}
+
+/* Guess which preset in a family best matches the current design
+   (firmware pdGuessItem: by pad name, then first). */
+static int ed_guess_item(PdEditor *ed, int fam)
+{
+    const char *nm = pd_engine_factory_pad_name((int)ed->params[PD_PAR_PROGRAM], ed->sel_pad);
+    int count = fam == 0 ? PD_DRUM_ITEM_COUNT : fam == 2 ? PD_METAL_ITEM_COUNT :
+                fam == 1 ? PD_CYM_ITEM_COUNT : PD_PERC_ITEM_COUNT;
+    int i;
+    if (nm && nm[0] && ed->cur_designed)
+    {
+        /* exact geometry/cymbal match first */
+        for (i = 0; i < count; i++)
+        {
+            if (fam == 0 && ed->cur.kind == 16 &&
+                memcmp(&ed->cur.geo, &PD_DRUM_ITEMS[i].geo, sizeof(PDGeometry)) == 0) return i;
+            if (fam == 2 && ed->cur.kind == 16 &&
+                memcmp(&ed->cur.geo, &PD_METAL_ITEMS[i].geo, sizeof(PDGeometry)) == 0) return i;
+            if (fam == 1 && ed->cur.kind == 17 &&
+                memcmp(&ed->cur.cym, &PD_CYM_ITEMS[i].cym, sizeof(PDCymGeometry)) == 0) return i;
+        }
+    }
+    return 0;
+}
+
+static void ed_phys_perc_seed(PdEditor *ed);
+static void ed_phys_sync_design(PdEditor *ed);
+
 static void ed_open_dialog(PdEditor *ed, int dlg)
 {
     /* Always re-read the selected pad's live design (firmware
        renderDesigner() reads current(sel) fresh on open). */
     pd_editor_sync_params(ed);
     pd_editor_load_pad(ed, ed->sel_pad);
+    /* Pad title field: show the stored custom title, or the derived
+       instrument name when none is stored (firmware sets the input
+       value to the custom title and the derived name as placeholder;
+       we show the derived name so the field is never blank). */
+    if (ed->focus != TF_PADTITLE)
+    {
+        const char *custom = ed->patch.padNames[ed->sel_pad];
+        if (custom && custom[0])
+        {
+            ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, custom);
+            ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, custom);
+        }
+        else
+        {
+            const char *derived = pd_editor_pad_display_name(ed, ed->sel_pad);
+            ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, derived);
+            ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, derived);
+        }
+    }
     ed->dialog = dlg;
     ed->dd_open = DD_NONE;
+    ed->dd_scroll = 0;
     if (dlg == DLG_PHYS)
     {
-        /* guess family from the current design, like pdFromDesign */
-        int k = ed->cur.kind;
-        int fam = 0;
-        if (k == 17) fam = 1;
-        else if (k == 16) fam = ed->cur.geo.material >= 4 ? 2 : 0;
-        else if (k == 4 || k == 5 || k == 6) fam = 1;
-        else if (k == 9) fam = 2;
-        else if (k == 3 || k == 8 || k == 10 || k == 13 || k == 14 || k == 15) fam = 3;
+        /* firmware openPhysical(): pdFromDesign() picks family+item,
+           then renderPhysical() drafts pdDesign() — the preset's values
+           (or the pad's own geometry) are on screen immediately. */
+        int fam = ed_guess_family(&ed->cur);
         ed->phys_family = fam;
-        ed->phys_item = 0;
+        ed->phys_item = ed_guess_item(ed, fam);
         ed->phys_scroll = 0;
+        ed->phys_rscroll = 0;
+        if (fam == 3) ed_phys_perc_seed(ed);
+        ed_phys_sync_design(ed);
+        /* sync may have applied a preset (kind changed); reload title */
+        pd_editor_sync_params(ed);
+        {
+            const char *custom = ed->patch.padNames[ed->sel_pad];
+            if (custom && custom[0] && ed->focus != TF_PADTITLE)
+            {
+                ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, custom);
+                ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, custom);
+            }
+        }
     }
 }
 
