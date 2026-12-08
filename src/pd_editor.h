@@ -1,0 +1,71 @@
+#ifndef PD_EDITOR_H
+#define PD_EDITOR_H
+
+/*
+ * pd_editor.h - the Physical Drummer editor, drawn into a 32-bit
+ * framebuffer (0xAARRGGBB) with a baked bitmap font. One implementation
+ * for Windows, macOS and Linux; the platform backends (src/gui/) blit
+ * the framebuffer and forward input events here.
+ *
+ * Coordinates passed to mouse/motion are framebuffer pixels; the editor
+ * maps them onto its logical 880x640 layout.
+ */
+
+#include <stdint.h>
+
+#include "pd_instance.h"
+
+typedef struct PdEditor PdEditor;
+
+typedef struct PdEditorHost
+{
+    /* GUI -> host parameter path (instance + host automation). */
+    void (*set_param)(void *ud, int id, float value);
+    /* GUI audition note (velocity 0 = off). */
+    void (*push_note)(void *ud, int note, int velocity);
+    /* Panic: stop everything (may be NULL). */
+    void (*all_notes_off)(void *ud);
+    void *ud;
+} PdEditorHost;
+
+/* Special key codes (above the printable unicode range). */
+enum
+{
+    PD_KEY_HOME = 1000,
+    PD_KEY_END,
+    PD_KEY_LEFT,
+    PD_KEY_RIGHT,
+    PD_KEY_UP,
+    PD_KEY_DOWN,
+    PD_KEY_PAGEUP,
+    PD_KEY_PAGEDOWN,
+    PD_KEY_DELETE
+};
+
+PdEditor *pd_editor_create(PdInstance *inst, const PdEditorHost *host);
+void      pd_editor_destroy(PdEditor *ed);
+
+void pd_editor_resize(PdEditor *ed, int fb_width, int fb_height);
+
+/* Draw the whole editor into pixels (fb_width * fb_height, 0xAARRGGBB).
+   Returns nothing; the buffer from the last resize is used. */
+void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height);
+
+/* Input (framebuffer pixel coordinates). */
+void pd_editor_mouse(PdEditor *ed, int x, int y, int button, int down);
+void pd_editor_motion(PdEditor *ed, int x, int y);
+void pd_editor_scroll(PdEditor *ed, int x, int y, int delta_lines);
+/* code: unicode codepoint for printable keys, PD_KEY_* or 8/9/10/13/27
+   for special keys. down=1 press, 0 release. */
+void pd_editor_key(PdEditor *ed, int code, int down);
+/* Character input for text fields (from WM_CHAR / insertText / XLookupString). */
+void pd_editor_char(PdEditor *ed, int unicode);
+
+/* Periodic tick (~30 Hz): animations. Returns 1 when a redraw is due. */
+int pd_editor_tick(PdEditor *ed);
+
+/* The instance changed outside the editor (patch import via state load,
+   host program change): refresh cached names/slots. */
+void pd_editor_refresh(PdEditor *ed);
+
+#endif

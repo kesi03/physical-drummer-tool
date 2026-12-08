@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.yml text eol=lf
+*.plist text eol=lf
+*.json text eol=lf
+*.in text eol=lf
+*-firmware.pd binary

@@ -1,0 +1,41 @@
+{
+  "format": "physical-drummer-preset",
+  "formatVersion": 1,
+  "name": "Rock Kit",
+  "program": 0,
+  "category": 0,
+  "controls": {
+    "brightness": 0.6,
+    "decay": 0.4,
+    "hardness": 0.7,
+    "body": 0.8,
+    "body_q": 0.4,
+    "metallic": 0.4,
+    "humanize": 0.2,
+    "reverb": 0.15,
+    "space": 0.5,
+    "width": 0.5,
+    "tune": 0,
+    "transpose": 0
+  },
+  "master": 0.9,
+  "octave": 0,
+  "pads": [
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""},
+    {"kind": 0, "freq": 0, "p1": 0, "p2": 0, "pan": 0, "gain": 1, "ens": 0, "name": ""}
+  ]
+}

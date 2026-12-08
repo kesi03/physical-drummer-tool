@@ -1,0 +1,206 @@
+{
+  "format": "physical-drummer-preset",
+  "formatVersion": 1,
+  "name": "Designed Kit Example",
+  "program": 0,
+  "category": 0,
+  "controls": {
+    "brightness": 0.72,
+    "decay": 0.55,
+    "hardness": 0.7,
+    "body": 0.8,
+    "body_q": 0.4,
+    "metallic": 0.4,
+    "humanize": 0.2,
+    "reverb": 0.3,
+    "space": 0.5,
+    "width": 0.5,
+    "tune": 0,
+    "transpose": 0
+  },
+  "master": 0.9,
+  "octave": 0,
+  "pads": [
+    {
+      "kind": 16,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0.1,
+      "gain": 1.25,
+      "ens": 0.0,
+      "name": "Big Steel Drum",
+      "geo": {
+        "shape": 0,
+        "material": 4,
+        "w": 60,
+        "h": 45,
+        "d": 40,
+        "wall": 10,
+        "tension": 0.8,
+        "damping": 0.45,
+        "strike": 0.5,
+        "wires": 0.1
+      }
+    },
+    {
+      "kind": 17,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": -0.2,
+      "gain": 0.9,
+      "ens": 0.0,
+      "name": "Big Ride",
+      "cym": {
+        "profile": 3,
+        "material": 0,
+        "diameter": 52,
+        "thickness": 1.7,
+        "bell": 0.7,
+        "wash": 0.35,
+        "strike": 0.65
+      }
+    },
+    {
+      "kind": 12,
+      "freq": 185,
+      "p1": 0.55,
+      "p2": 4,
+      "pan": 0.05,
+      "gain": 1.0,
+      "ens": 0.85,
+      "name": "Marching Tom"
+    },
+    {
+      "kind": 9,
+      "freq": 540,
+      "p1": 7,
+      "p2": 0,
+      "pan": 0.3,
+      "gain": 1.1,
+      "ens": 0.0,
+      "name": "Cowbell"
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    },
+    {
+      "kind": 0,
+      "freq": 0,
+      "p1": 0,
+      "p2": 0,
+      "pan": 0,
+      "gain": 1,
+      "ens": 0,
+      "name": ""
+    }
+  ]
+}

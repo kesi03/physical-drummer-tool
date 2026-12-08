@@ -1,0 +1,31 @@
+{
+  "Name": "Physical Drummer",
+  "Version": "@PROJECT_VERSION@",
+  "Factory Info": {
+    "Vendor": "Kester Simm",
+    "URL": "urn:org.fmvibe:physical-drummer",
+    "E-Mail": "",
+    "Flags": {
+      "Unicode": true,
+      "Classes Discardable": false,
+      "Component Non Discardable": false
+    }
+  },
+  "Classes": [
+    {
+      "CID": "50684472636F6D703030303100000000",
+      "Category": "Audio Module Class",
+      "Name": "Physical Drummer",
+      "Vendor": "Kester Simm",
+      "Version": "@PROJECT_VERSION@",
+      "SDKVersion": "VST 3.7.9",
+      "Sub Categories": [
+        "Instrument",
+        "Drum"
+      ],
+      "Class Flags": 1,
+      "Cardinality": 2147483647,
+      "Snapshots": []
+    }
+  ]
+}
