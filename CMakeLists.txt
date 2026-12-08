@@ -116,15 +116,21 @@ if(PD_BUILD_PLUGIN)
   elseif(APPLE)
     target_link_libraries(physical_drummer_plugin PRIVATE
       "-framework Cocoa" "-framework CoreGraphics" "-framework CoreFoundation")
-    set_target_properties(physical_drummer_plugin PROPERTIES
-      MACOSX_BUNDLE TRUE
-      BUNDLE_EXTENSION "clap"
-      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist")
-    # bundle type marker, created at configure time like CPLUG's build does
-    file(WRITE "${PD_DIST_DIR}/Physical Drummer.clap/Contents/PkgInfo" "BNDL????")
+    set_target_properties(physical_drummer_plugin PROPERTIES PREFIX "")
+    # CMake's MACOSX_BUNDLE assembly does not run for MODULE libraries
+    # with a custom LIBRARY_OUTPUT_DIRECTORY, so stage the bundles by
+    # hand (same layout as the Windows/Linux staging above):
+    #   Physical Drummer.clap/Contents/{MacOS/Physical Drummer, Info.plist, PkgInfo, Resources/moduleinfo.json}
+    #   Physical Drummer.vst3/... (copy of the .clap bundle)
     add_custom_command(TARGET physical_drummer_plugin POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E make_directory
+              "${PD_DIST_DIR}/Physical Drummer.clap/Contents/MacOS"
               "${PD_DIST_DIR}/Physical Drummer.clap/Contents/Resources"
+      COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:physical_drummer_plugin>"
+              "${PD_DIST_DIR}/Physical Drummer.clap/Contents/MacOS/Physical Drummer"
+      COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist"
+              "${PD_DIST_DIR}/Physical Drummer.clap/Contents/Info.plist"
+      COMMAND ${CMAKE_COMMAND} -E echo "BNDL????" > "${PD_DIST_DIR}/Physical Drummer.clap/Contents/PkgInfo"
       COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/moduleinfo.json"
               "${PD_DIST_DIR}/Physical Drummer.clap/Contents/Resources/moduleinfo.json"
       COMMAND ${CMAKE_COMMAND} -E remove_directory "${PD_DIST_DIR}/Physical Drummer.vst3"
