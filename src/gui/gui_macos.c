@@ -27,11 +27,6 @@
 
 #include "pd_gui_internal.h"
 
-/* Associated-object API is not declared by <objc/runtime.h> in C mode. */
-typedef unsigned long PdAssocPolicy;
-extern id object_getAssociatedObject(id object, const void *key);
-extern void object_setAssociatedObject(id object, const void *key, id value, PdAssocPolicy policy);
-
 typedef struct PdGuiMac
 {
     PdGuiCommon common;
@@ -39,11 +34,45 @@ typedef struct PdGuiMac
     CFRunLoopTimerRef timer;
 } PdGuiMac;
 
-static char pd_assoc_key;
+/* view -> PdGuiMac* map. (object_get/setAssociatedObject are not
+   exported for pure-C linkage on this SDK, so keep a tiny table.) */
+typedef struct PdViewBinding { id view; PdGuiMac *gui; } PdViewBinding;
+static PdViewBinding g_bindings[64];
+static int g_binding_count;
 
 static PdGuiMac *pd_gui_of(id self)
 {
-    return (PdGuiMac *)object_getAssociatedObject(self, &pd_assoc_key);
+    int i;
+    for (i = 0; i < g_binding_count; i++)
+        if (g_bindings[i].view == self) return g_bindings[i].gui;
+    return NULL;
+}
+
+static void pd_gui_bind(id view, PdGuiMac *gui)
+{
+    int i;
+    for (i = 0; i < g_binding_count; i++)
+        if (g_bindings[i].view == view) { g_bindings[i].gui = gui; return; }
+    if (g_binding_count < (int)(sizeof g_bindings / sizeof g_bindings[0]))
+    {
+        g_bindings[g_binding_count].view = view;
+        g_bindings[g_binding_count].gui = gui;
+        g_binding_count++;
+    }
+}
+
+static void pd_gui_unbind(id view)
+{
+    int i;
+    for (i = 0; i < g_binding_count; i++)
+    {
+        if (g_bindings[i].view == view)
+        {
+            g_bindings[i] = g_bindings[g_binding_count - 1];
+            g_binding_count--;
+            return;
+        }
+    }
 }
 
 /* ---- view methods ----------------------------------------------------------- */
@@ -268,7 +297,7 @@ void *cplug_createGUI(void *userPlugin)
     gui->view = ((id (*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
     gui->view = ((id (*)(id, SEL, CGRect))objc_msgSend)(gui->view, sel_registerName("initWithFrame:"), frame);
     if (!gui->view) { pd_gui_common_destroy(&gui->common); free(gui); return NULL; }
-    object_setAssociatedObject(gui->view, &pd_assoc_key, (id)gui, 0 /* OBJC_ASSOCIATION_ASSIGN */);
+    pd_gui_bind(gui->view, gui);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(gui->view, sel_registerName("setAcceptsMouseMovedEvents:"), YES);
     return gui;
 }
@@ -278,6 +307,7 @@ void cplug_destroyGUI(void *userGUI)
     PdGuiMac *gui = (PdGuiMac *)userGUI;
     if (!gui) return;
     pd_stop_timer(gui);
+    if (gui->view) pd_gui_unbind(gui->view);
     if (gui->view)
     {
         ((void (*)(id, SEL))objc_msgSend)(gui->view, sel_registerName("removeFromSuperview"));
