@@ -13,12 +13,14 @@
 #include <objc/runtime.h>
 #include <objc/message.h>
 
-typedef CGPoint NSPoint;
-typedef CGSize NSSize;
-typedef CGRect NSRect;
-typedef _Bool BOOL;
+/* BOOL/YES/NO/nil come from <objc/objc.h> (via runtime.h); CoreGraphics
+ * geometry types double as CGPoint/CGSize/CGRect. */
+#ifndef YES
 #define YES 1
+#endif
+#ifndef NO
 #define NO 0
+#endif
 #ifndef nil
 #define nil NULL
 #endif
@@ -46,7 +48,7 @@ static PdGuiMac *pd_gui_of(id self)
 
 /* ---- view methods ----------------------------------------------------------- */
 
-static void pdview_drawRect(id self, SEL _cmd, NSRect rect)
+static void pdview_drawRect(id self, SEL _cmd, CGRect rect)
 {
     PdGuiMac *gui = pd_gui_of(self);
     id ctx_obj;
@@ -54,7 +56,7 @@ static void pdview_drawRect(id self, SEL _cmd, NSRect rect)
     CGColorSpaceRef cs;
     CGDataProviderRef prov;
     CGImageRef img;
-    NSRect bounds;
+    CGRect bounds;
     (void)_cmd; (void)rect;
     if (!gui || !gui->common.fb) return;
     pd_gui_draw_now(&gui->common);
@@ -72,7 +74,7 @@ static void pdview_drawRect(id self, SEL _cmd, NSRect rect)
                         (size_t)gui->common.fb_w * 4, cs,
                         kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
                         prov, NULL, NO, kCGRenderingIntentDefault);
-    bounds = ((NSRect (*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
+    bounds = ((CGRect (*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
     if (img) CGContextDrawImage(cg, *(CGRect *)&bounds, img);
     if (img) CGImageRelease(img);
     CGDataProviderRelease(prov);
@@ -81,8 +83,8 @@ static void pdview_drawRect(id self, SEL _cmd, NSRect rect)
 
 static void pd_view_point(PdGuiMac *gui, id self, id event, int *out_x, int *out_y)
 {
-    NSPoint loc = ((NSPoint (*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
-    NSPoint p = ((NSPoint (*)(id, SEL, NSPoint, id))objc_msgSend)(self, sel_registerName("convertPoint:fromView:"), loc, nil);
+    CGPoint loc = ((CGPoint (*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
+    CGPoint p = ((CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend)(self, sel_registerName("convertPoint:fromView:"), loc, nil);
     *out_x = (int)(p.x * gui->common.scale + 0.5);
     *out_y = (int)(p.y * gui->common.scale + 0.5);
 }
@@ -254,7 +256,7 @@ void *cplug_createGUI(void *userPlugin)
 {
     PdGuiMac *gui = (PdGuiMac *)calloc(1, sizeof *gui);
     Class cls;
-    NSRect frame;
+    CGRect frame;
     if (!gui) return NULL;
     pd_gui_common_init(&gui->common, (PdPlugin *)userPlugin);
     if (!gui->common.ed) { free(gui); return NULL; }
@@ -264,7 +266,7 @@ void *cplug_createGUI(void *userPlugin)
     frame.size.width = gui->common.logical_w;
     frame.size.height = gui->common.logical_h;
     gui->view = ((id (*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
-    gui->view = ((id (*)(id, SEL, NSRect))objc_msgSend)(gui->view, sel_registerName("initWithFrame:"), frame);
+    gui->view = ((id (*)(id, SEL, CGRect))objc_msgSend)(gui->view, sel_registerName("initWithFrame:"), frame);
     if (!gui->view) { pd_gui_common_destroy(&gui->common); free(gui); return NULL; }
     object_setAssociatedObject(gui->view, &pd_assoc_key, (id)gui, 0 /* OBJC_ASSOCIATION_ASSIGN */);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(gui->view, sel_registerName("setAcceptsMouseMovedEvents:"), YES);
@@ -340,11 +342,11 @@ void cplug_checkSize(void *userGUI, uint32_t *width, uint32_t *height)
 bool cplug_setSize(void *userGUI, uint32_t width, uint32_t height)
 {
     PdGuiMac *gui = (PdGuiMac *)userGUI;
-    NSSize sz;
+    CGSize sz;
     if (!gui) return false;
     if (!pd_gui_fb_resize(&gui->common, (int)width, (int)height)) return false;
     sz.width = (double)width;
     sz.height = (double)height;
-    if (gui->view) ((void (*)(id, SEL, NSSize))objc_msgSend)(gui->view, sel_registerName("setFrameSize:"), sz);
+    if (gui->view) ((void (*)(id, SEL, CGSize))objc_msgSend)(gui->view, sel_registerName("setFrameSize:"), sz);
     return true;
 }

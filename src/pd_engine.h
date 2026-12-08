@@ -53,6 +53,11 @@ int         pd_engine_gm_instrument(int note, PDDesignSlot *out);
 
 /* The factory instrument sitting on one pad of a pad program. */
 int         pd_engine_factory_pad(int program, int pad, PDDesignSlot *out);
+const char *pd_engine_factory_pad_name(int program, int pad);  /* "" for keyboard programs */
+
+/* Derived physical-model parameters for the editor's readouts. */
+void        pd_engine_geom_derived(const PDGeometry *g, PDAcousticParams *out);
+void        pd_engine_cym_derived(const PDCymGeometry *g, PDCymParams *out);
 
 /* Modal preset choices for K_METAL's p1. */
 int         pd_engine_modal_preset_count(void);

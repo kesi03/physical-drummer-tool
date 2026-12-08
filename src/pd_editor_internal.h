@@ -8,54 +8,84 @@
 #include "pd_engine.h"
 #include "pd_params.h"
 
+/* Logical editor size (framebuffer pixels are scaled to this). */
 #define ED_W 880
 #define ED_H 640
 
-/* Shared layout (logical pixels). Draw and hit-testing both use these. */
-#define ED_HDR_NAME_X   150
-#define ED_HDR_NAME_Y   8
-#define ED_HDR_NAME_W   250
-#define ED_HDR_NAME_H   26
-#define ED_CAT_X        408
-#define ED_CAT_W        190
-#define ED_PROG_Y       46
-#define ED_PROG_X       150
-#define ED_PROG_W       280
-#define ED_BTN_Y        46
-#define ED_BTN_H        26
-#define ED_BTN_IMPORT_X 572
-#define ED_BTN_IMPORT_W 88
-#define ED_BTN_EXPORT_X 666
-#define ED_BTN_EXPORT_W 98
-#define ED_BTN_FW_X     770
-#define ED_BTN_FW_W     100
-#define ED_PADS_X0      10
-#define ED_PADS_Y0      92
-#define ED_PAD_W        64
-#define ED_PAD_H        54
-#define ED_PAD_GAP      6
-#define ED_DESIGN_Y     352
-#define ED_KIND_Y       368
-#define ED_DSLIDER_Y0   402
-#define ED_SLIDER_ROW   27
-#define ED_PADNAME_Y    574
-#define ED_VOICE_Y0     96
-#define ED_VOICE_ROW    23
-#define ED_MASTER_Y     392
-#define ED_OCTAVE_Y     421
-#define ED_GEO_TITLE_Y  451
-#define ED_GEO_STEP_Y   469
-#define ED_GEO_SLIDER_Y0 497
-#define ED_GEO_ROW      17
-#define ED_GM_LIST_X    572
-#define ED_GM_LIST_Y    112
-#define ED_GM_LIST_W    298
-#define ED_GM_LIST_H    518
-#define ED_GM_ROW       19
-#define ED_FB_X         180
-#define ED_FB_Y         110
-#define ED_FB_W         520
-#define ED_FB_H         420
+/* ---- shared layout (logical pixels, draw + hit-testing agree) ---- */
+#define ED_HDR_NAME_X    174
+#define ED_HDR_NAME_Y    10
+#define ED_HDR_NAME_W    220
+#define ED_HDR_NAME_H    26
+#define ED_CAT_X         404
+#define ED_CAT_Y         10
+#define ED_CAT_W         210
+#define ED_CAT_H         26
+#define ED_PROG_X        174
+#define ED_PROG_Y        42
+#define ED_PROG_W        220
+#define ED_PROG_H        26
+#define ED_BTN_Y         42
+#define ED_BTN_H         26
+#define ED_BTN_IMPORT_X  622
+#define ED_BTN_IMPORT_W  82
+#define ED_BTN_EXPORT_X  710
+#define ED_BTN_EXPORT_W  82
+#define ED_BTN_FW_X      798
+#define ED_BTN_FW_W      72
+
+#define ED_TAB_Y         76
+#define ED_TAB_H         30
+#define ED_TAB_W         120
+
+/* pads tab */
+#define ED_PADBAR_Y      116
+#define ED_PADBAR_H      28
+#define ED_PAD_X0        12
+#define ED_PAD_Y0        152
+#define ED_PAD_W         206
+#define ED_PAD_H         84
+#define ED_PAD_GAP       10
+
+/* GM tab */
+#define ED_GM_X          12
+#define ED_GM_Y          150
+#define ED_GM_W          856
+#define ED_GM_H          430
+#define ED_GM_COLS       5
+#define ED_GM_ROW_H      27
+
+/* effects tab */
+#define ED_FX_X          12
+#define ED_FX_Y          128
+#define ED_FX_W          856
+#define ED_FX_CARD_W     416
+#define ED_FX_CARD_H     122
+#define ED_FX_CARD_Y2    234
+#define ED_FX_CARD_Y3    340
+#define ED_FX_SLIDER_ROW 24
+
+/* presets tab */
+#define ED_PRE_Y         118
+#define ED_PRE_GROUP_H   24
+#define ED_PRE_BTN_H     30
+#define ED_LIB_Y         430
+#define ED_LIB_H         190
+
+/* dialogs */
+#define ED_DZ_X          140
+#define ED_DZ_Y          60
+#define ED_DZ_W          600
+#define ED_DZ_H          520
+#define ED_PD_X          90
+#define ED_PD_Y          60
+#define ED_PD_W          700
+#define ED_PD_H          520
+
+#define ED_FB_X          180
+#define ED_FB_Y          110
+#define ED_FB_W          520
+#define ED_FB_H          420
 
 /* designer slider fields */
 enum
@@ -63,12 +93,15 @@ enum
     DF_FREQ, DF_P1, DF_P2, DF_PAN, DF_LEVEL, DF_ENS,
     DF_GW, DF_GH, DF_GD, DF_WALL, DF_TENSION, DF_DAMP, DF_STRIKE, DF_WIRES,
     DF_CYMDIAM, DF_CYMTHICK, DF_CYMBELL, DF_CYMWASH, DF_CYMSTRIKE,
+    DF_PERCSIZE, DF_PERCDAMP, DF_PERCSTRIKE,
     DF_COUNT
 };
 
 enum { FB_NONE, FB_IMPORT, FB_EXPORT_JSON, FB_EXPORT_BIN };
-enum { TF_NONE, TF_PATCHNAME, TF_PADNAME, TF_FBDIR, TF_FBFNAME };
-enum { DRAG_NONE, DRAG_SLIDER_PARAM, DRAG_SLIDER_FIELD, DRAG_GM_SCROLL };
+enum { TF_NONE, TF_PATCHNAME, TF_PADNAME, TF_FBDIR, TF_FBFNAME, TF_PADTITLE };
+enum { DRAG_NONE, DRAG_SLIDER_PARAM, DRAG_SLIDER_FIELD };
+enum { TAB_PRESETS, TAB_PADS, TAB_GM, TAB_EFFECTS, TAB_COUNT };
+enum { DLG_NONE, DLG_DRUM, DLG_PHYS };
 
 typedef struct PdDirEntry
 {
@@ -76,7 +109,12 @@ typedef struct PdDirEntry
     int is_dir;
 } PdDirEntry;
 
-struct PdEditor
+/* dropdown (combo) widgets: click opens a list overlay */
+enum { DD_NONE, DD_KIND, DD_PADINST, DD_PROGRAM, DD_CATEGORY, DD_MATERIAL, DD_SHAPE,
+       DD_CYM_PROFILE, DD_CYM_MATERIAL, DD_MODAL_P1, DD_MEMB_P2, DD_CYM_P1, DD_PERC_MATERIAL };
+enum { DD_MAX_ITEMS = 256 };
+
+typedef struct PdEditor
 {
     PdInstance *inst;
     PdEditorHost host;
@@ -85,14 +123,17 @@ struct PdEditor
     float params[PD_PAR_COUNT];
     PDPatch patch;              /* captured mirror for names/category */
 
+    int tab;                    /* TAB_* */
+    int dialog;                 /* DLG_* */
+    int dd_open;                /* DD_* (0 = none) */
+
     int sel_pad;
     PDDesignSlot cur;           /* working design for sel_pad */
     int cur_designed;
+    int kb_pad;                 /* keyboard-program keys: last note, -1 none */
 
     int drag_kind;
     int drag_id;                /* param id or DF field */
-    float drag_start_value;
-    int drag_start_x;
     float drag_track_x0, drag_track_x1;
     int last_click_tick;
     int last_click_id;
@@ -103,13 +144,21 @@ struct PdEditor
     int flash[16];
     int tick_count;
 
-    int gm_scroll;              /* rows */
+    int gm_scroll;
     int gm_pressed_row;
+
+    int phys_family;            /* 0 drums, 1 cymbals, 2 metals, 3 percussion */
+    int phys_item;              /* index into the family list */
+    int phys_scroll;            /* preset-list rows */
+    int phys_rscroll;           /* right-column scroll (px) */
+    int phys_perc_size_tenths;  /* 0 = use preset size */
+    float phys_perc_size, phys_perc_damp, phys_perc_strike;
+    int phys_perc_material;
 
     int focus;                  /* TF_* */
     char patch_name_buf[PD_PATCH_NAME_MAX];
     char pad_name_buf[PD_PAD_NAME_MAX];
-    int text_dirty;
+    char pad_title_buf[PD_PAD_NAME_MAX];
 
     int fb_mode;                /* FB_* */
     char fb_dir[512];
@@ -121,15 +170,13 @@ struct PdEditor
 
     char status[128];
     int status_ticks;
-};
+} PdEditor;
 
 typedef struct PdRect { float x, y, w, h; } PdRect;
 
 /* ---- framebuffer rasterizer (pd_editor_draw.c) --------------------------- */
 
 typedef struct { uint32_t *px; int w, h; float sx, sy; } PdFB;
-
-void pd_editor_field_range_for_draw(PdEditor *ed, int field, float *mn, float *mx);
 
 uint32_t pd_rgb(int r, int g, int b);
 uint32_t pd_rgba(int r, int g, int b, int a);
@@ -142,29 +189,44 @@ void pd_fb_blend_pixel(PdFB *fb, int x, int y, uint32_t color, float alpha);
 float pd_text_width(const char *s, float size);
 void pd_fb_text(PdFB *fb, float x, float y_baseline, float size, uint32_t color, const char *s);
 void pd_fb_text_align(PdFB *fb, PdRect r, float size, uint32_t color, int align, const char *s);
-/* align: 0 left, 1 center, 2 right (vertically centered in r) */
+void pd_fb_text_wrap(PdFB *fb, float x, float y_top, float max_w, float line_h, float size, uint32_t color, const char *s);
 
-/* kind tables shared with the draw code */
+/* ---- kind tables shared with the draw code ---------------------------------- */
+
 typedef struct KindSpec
 {
-    float p1min, p1max, p2min, p2max;
-    int p1mode, p2mode;          /* 0 hide, 1 slider, 2 integer stepper */
-    int freq_shown;
+    const char *name;            /* display name (dropdown) */
+    const char *freq_label;      /* "" = hide freq */
+    float fmin, fmax;
+    const char *p1_label;
+    float p1min, p1max;
+    int p1mode;                  /* 0 hide, 1 slider, 2 dropdown options */
+    const char *p2_label;
+    float p2min, p2max;
+    int p2mode;
     const char *help;
 } KindSpec;
 const KindSpec *pd_editor_kind_spec(int kind);
-const char *pd_editor_stepper_name(int kind, int p1_or_p2, float value);
+int pd_editor_kind_dd_count(int kind, int which);          /* which: 1 = p1, 2 = p2 */
+const char *pd_editor_kind_dd_name(int kind, int which, int idx);
+float pd_editor_kind_dd_value(int kind, int which, int idx);
 
-/* ---- shared editor logic (pd_editor.c) ----------------------------------- */
+/* ---- shared editor logic (pd_editor.c) --------------------------------------- */
 
 void pd_editor_sync_params(PdEditor *ed);
 void pd_editor_load_pad(PdEditor *ed, int pad);
 void pd_editor_push_cur(PdEditor *ed);
-const PdParamDef *pd_editor_param(PdEditor *ed, int id);
+const PdParamDef *pd_editor_param(int id);
 float pd_editor_field_get(PdEditor *ed, int field);
 void pd_editor_field_set(PdEditor *ed, int field, float v);
+void pd_editor_field_range(PdEditor *ed, int field, float *mn, float *mx);
+const char *pd_editor_field_label(int field);
 void pd_editor_set_status(PdEditor *ed, const char *msg);
 float pd_editor_to_logical_x(PdEditor *ed, int px);
 float pd_editor_to_logical_y(PdEditor *ed, int py);
+const char *pd_editor_pad_display_name(PdEditor *ed, int pad);
+int pd_editor_pad_is_edited(PdEditor *ed, int pad);
+void pd_editor_set_program(PdEditor *ed, int prog);
+int pd_editor_inst_index_for_pad(PdEditor *ed, int pad);
 
 #endif

@@ -224,6 +224,71 @@ const char *pd_engine_cym_material_name(int index)
     return PD_CYM_MATERIAL_NAMES2[index];
 }
 
+/* Pad names per pad program (mirrors PAD_NAMES in the firmware editor). */
+static const char *const PD_PAD_NAMES_KIT[16] =
+{
+    "Kick", "Snare", "Hat closed", "Hat open", "Tom hi", "Tom mid", "Tom low", "Crash",
+    "Ride", "Cowbell", "Clap", "Rim", "Splash", "China", "Bongo", "Conga"
+};
+static const char *const PD_PAD_NAMES_LATIN[16] =
+{
+    "Conga low", "Conga mid", "Quinto", "Slap", "Bongo low", "Bongo hi", "Cowbell hi", "Cowbell low",
+    "Block hi", "Block low", "Claves", "Triangle", "Agogo hi", "Agogo low", "Shaker", "Cabasa"
+};
+static const char *const PD_PAD_NAMES_WOOD[16] =
+{
+    "Block hi", "Block low", "Claves", "Cajon bass", "Cajon slap", "Cajon tap", "Slit drum hi", "Slit drum low",
+    "Guiro", "Cabasa", "Castanets", "Slapstick", "Block 600", "Block 450", "Block 330", "Block 1.5k"
+};
+static const char *const PD_PAD_NAMES_SALSA[16] =
+{
+    "Tumba", "Conga", "Quinto", "Conga slap", "Conga mute", "Bongo hi", "Bongo low", "Timbale hi",
+    "Timbale low", "Paila (rim)", "Cascara", "Campana", "Clave", "Guiro", "Maracas", "Cabasa"
+};
+static const char *const PD_PAD_NAMES_METAL[16] =
+{
+    "Cowbell hi", "Cowbell low", "Triangle", "Agogo hi", "Agogo low", "Bell tree", "Splash", "Crash",
+    "Ride", "China", "Hat closed", "Hat open", "Tambourine", "Anvil", "Crotale", "Chimes"
+};
+static const char *const PD_PAD_NAMES_ORCH[16] =
+{
+    "Timpani 1", "Timpani 2", "Timpani 3", "Timpani 4", "Bass drum", "Snare", "Field drum",
+    "Gong", "Tam-tam", "Suspended cymbal", "Piatti", "Finger cymbals", "Triangle",
+    "Tubular bells", "Sleigh bells", "Castanets"
+};
+static const char *const PD_PAD_NAMES_FOLK[16] =
+{
+    "Bodhran", "Bones", "Spoons", "Tambourine", "Washboard", "Jew's harp", "Wood block", "Claves",
+    "Castanets", "Tabor", "Cajon", "Cowbell", "Triangle", "Rattle", "Dulcimer hammer", "Stomp board"
+};
+
+const char *pd_engine_factory_pad_name(int program, int pad)
+{
+    if (pad < 0 || pad > 15) return "";
+    switch (program)
+    {
+    case PD_LATIN:      return PD_PAD_NAMES_LATIN[pad];
+    case PD_WOOD:       return PD_PAD_NAMES_WOOD[pad];
+    case PD_METAL:      return PD_PAD_NAMES_METAL[pad];
+    case PD_SALSA:      return PD_PAD_NAMES_SALSA[pad];
+    case PD_ORCHESTRAL: return PD_PAD_NAMES_ORCH[pad];
+    case PD_FOLK:       return PD_PAD_NAMES_FOLK[pad];
+    case PD_ROCK_KIT: case PD_JAZZ_KIT: case PD_BRUSH_KIT:
+        return PD_PAD_NAMES_KIT[pad];
+    default:            return "";
+    }
+}
+
+void pd_engine_geom_derived(const PDGeometry *g, PDAcousticParams *out)
+{
+    if (g && out) pd_geom_calculate(g, out);
+}
+
+void pd_engine_cym_derived(const PDCymGeometry *g, PDCymParams *out)
+{
+    if (g && out) pd_cym_calculate(g, out);
+}
+
 int pd_engine_geometry_shape_count(void) { return SHAPE_COUNT; }
 int pd_engine_geometry_material_count(void) { return MATERIAL_COUNT; }
 int pd_engine_cym_profile_count(void) { return CYMBAL_PROFILE_COUNT; }
