@@ -27,7 +27,7 @@
 #define ED_PROG_Y        96
 #define ED_PROG_W        330
 #define ED_PROG_H        26
-#define ED_BTN_COPY_X    414
+#define ED_BTN_COPY_X    446
 #define ED_BTN_COPY_W    104
 #define ED_BTN_Y         96
 #define ED_BTN_H         26
