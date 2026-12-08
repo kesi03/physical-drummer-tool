@@ -25,6 +25,11 @@ typedef _Bool BOOL;
 
 #include "pd_gui_internal.h"
 
+/* Associated-object API is not declared by <objc/runtime.h> in C mode. */
+typedef unsigned long PdAssocPolicy;
+extern id object_getAssociatedObject(id object, const void *key);
+extern void object_setAssociatedObject(id object, const void *key, id value, PdAssocPolicy policy);
+
 typedef struct PdGuiMac
 {
     PdGuiCommon common;
@@ -261,7 +266,7 @@ void *cplug_createGUI(void *userPlugin)
     gui->view = ((id (*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
     gui->view = ((id (*)(id, SEL, NSRect))objc_msgSend)(gui->view, sel_registerName("initWithFrame:"), frame);
     if (!gui->view) { pd_gui_common_destroy(&gui->common); free(gui); return NULL; }
-    object_setAssociatedObject(gui->view, &pd_assoc_key, (id)gui, OBJC_ASSOCIATION_ASSIGN);
+    object_setAssociatedObject(gui->view, &pd_assoc_key, (id)gui, 0 /* OBJC_ASSOCIATION_ASSIGN */);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(gui->view, sel_registerName("setAcceptsMouseMovedEvents:"), YES);
     return gui;
 }
