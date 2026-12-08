@@ -446,22 +446,25 @@ static void fmt_field_value(PdEditor *ed, int field, char *out, int max)
 
 /* ---- dropdown geometry (shared with input) --------------------------------------- */
 
+#define ED_DD_VISIBLE 16
+
 void pd_editor_dd_geometry(PdEditor *ed, float *x, float *y, float *w, float *h, int *rows)
 {
     /* defined in pd_editor.c's hit-test terms; duplicated here for draw */
     extern int pd_editor_dd_count(PdEditor *ed);
     int n = pd_editor_dd_count(ed);
     float bx = 0, by = 0, bw = 200;
-    int visible = n < 12 ? n : 12;
+    int visible = n < ED_DD_VISIBLE ? n : ED_DD_VISIBLE;
     switch (ed->dd_open)
     {
     case DD_PROGRAM: bx = ED_PROG_X; by = ED_PROG_Y + ED_PROG_H + 2; bw = ED_PROG_W; break;
     case DD_CATEGORY: bx = ED_CAT_X; by = ED_CAT_Y + ED_CAT_H + 2; bw = ED_CAT_W; break;
+    case DD_COPYCAT: bx = ED_CP_X + 110; by = ED_CP_Y + 108; bw = 260; break;
     case DD_PADINST: bx = 230; by = ED_PADBAR_Y + ED_PADBAR_H + 2; bw = 296; break;
-    case DD_KIND: bx = ED_DZ_X + 140; by = ED_DZ_Y + 56 + 32; bw = 440; break;
+    case DD_KIND: bx = ED_DZ_X + 140; by = ED_DZ_Y + 100 + 32; bw = 440; break;
     case DD_MODAL_P1: case DD_CYM_P1: case DD_MEMB_P2:
     {
-        float fy = ED_DZ_Y + 116;
+        float fy = ED_DZ_Y + 146;
         const KindSpec *ks = pd_editor_kind_spec(ed->cur.kind);
         if (ks->freq_label[0]) fy += 34;
         if (ed->dd_open != DD_MEMB_P2) fy += 34;
@@ -473,6 +476,9 @@ void pd_editor_dd_geometry(PdEditor *ed, float *x, float *y, float *w, float *h,
         break;
     default: break;
     }
+    /* keep the list on screen */
+    if (by + (float)visible * 24.0f > (float)ED_H - 6) by = (float)ED_H - 6 - (float)visible * 24.0f;
+    if (by < 6) by = 6;
     *x = bx; *y = by; *w = bw; *h = (float)visible * 24.0f; *rows = visible;
 }
 
@@ -480,6 +486,7 @@ static void draw_dropdown_list(PdFB *fb, PdEditor *ed)
 {
     extern int pd_editor_dd_count(PdEditor *ed);
     extern const char *pd_editor_dd_label(PdEditor *ed, int idx);
+    extern int pd_editor_dd_is_heading(PdEditor *ed, int idx);
     int n = pd_editor_dd_count(ed);
     int i, visible;
     float x, y, w, h;
@@ -488,17 +495,39 @@ static void draw_dropdown_list(PdFB *fb, PdEditor *ed)
     if (n <= 0) return;
     pd_editor_dd_geometry(ed, &x, &y, &w, &h, &rows);
     visible = rows;
+    if (ed->dd_scroll < 0) ed->dd_scroll = 0;
+    if (ed->dd_scroll > n - visible) ed->dd_scroll = n - visible > 0 ? n - visible : 0;
     r.x = x; r.y = y; r.w = w; r.h = h;
     pd_fb_fill_round(fb, r, 6, C_PANEL2);
     pd_fb_border_round(fb, r, 6, 1.5f, C_ACCENT);
-    for (i = 0; i < visible && i < n; i++)
+    for (i = 0; i < visible; i++)
     {
+        int idx = ed->dd_scroll + i;
         float ry = y + i * 24.0f;
         float lx = pd_editor_to_logical_x(ed, ed->mouse_x);
         float ly = pd_editor_to_logical_y(ed, ed->mouse_y);
-        int hot = inside_logical(ed, lx, ly, x, ry, w, 24.0f);
-        if (hot) pd_fb_fill(fb, (PdRect){ x + 2, ry + 1, w - 4, 22 }, C_BTN_HOV);
-        pd_fb_text(fb, x + 10, ry + 16.5f, 12.0f, hot ? C_TEXT : C_DIM, pd_editor_dd_label(ed, i));
+        int hot, heading;
+        if (idx >= n) break;
+        heading = pd_editor_dd_is_heading(ed, idx);
+        hot = !heading && inside_logical(ed, lx, ly, x, ry, w - (n > visible ? 14.0f : 0.0f), 24.0f);
+        if (heading)
+        {
+            pd_fb_fill(fb, (PdRect){ x + 2, ry + 1, w - 4, 22 }, C_PANEL);
+            pd_fb_text(fb, x + 10, ry + 16.5f, 11.5f, C_ACCENT, pd_editor_dd_label(ed, idx));
+        }
+        else
+        {
+            if (hot) pd_fb_fill(fb, (PdRect){ x + 2, ry + 1, w - 4, 22 }, C_BTN_HOV);
+            pd_fb_text(fb, x + 10, ry + 16.5f, 12.0f, hot ? C_TEXT : C_DIM, pd_editor_dd_label(ed, idx));
+        }
+    }
+    /* scrollbar */
+    if (n > visible)
+    {
+        float th = h * (float)visible / (float)n;
+        float ty = y + (h - th) * (float)ed->dd_scroll / (float)(n - visible);
+        pd_fb_fill_round(fb, (PdRect){ x + w - 10, y + 3, 5, h - 6 }, 2, C_TRACK);
+        pd_fb_fill_round(fb, (PdRect){ x + w - 10, ty, 5, th > 24 ? th : 24 }, 2, C_FAINT);
     }
 }
 
@@ -519,15 +548,22 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
 
     pd_fb_fill(&fb, (PdRect){ 0, 0, ED_W, ED_H }, C_BG);
 
-    /* ---- header ---- */
-    pd_fb_text(&fb, 10, 25, 13.0f, C_ACCENT, "PD");
-    pd_fb_text(&fb, 44, 25, 12.0f, C_TEXT, "PHYSICAL DRUMMER");
-    /* name field */
+    /* ---- header: title row ---- */
+    pd_fb_text(&fb, 12, 24, 17.0f, C_ACCENT, "PHYSICAL DRUMMER");
+    pd_fb_text(&fb, 288, 24, 12.0f, C_FAINT, "physical-modelling percussion · no samples");
+    if (ed->status_ticks > 0 && ed->status[0])
+    {
+        PdRect sr = { 500, 4, 368, 20 };
+        pd_fb_text_align(&fb, sr, 11.5f, C_DIM, 2, ed->status);
+    }
+    /* ---- Name row ---- */
+    pd_fb_text(&fb, 12, ED_HDR_NAME_Y + 18, 12.5f, C_DIM, "Name");
     draw_text_field(&fb, ed, (PdRect){ ED_HDR_NAME_X, ED_HDR_NAME_Y, ED_HDR_NAME_W, ED_HDR_NAME_H },
                     ed->patch_name_buf, ed->focus == TF_PATCHNAME, 13.0f);
     if (pd_instance_is_dirty(ed->inst))
-        pd_fb_text(&fb, ED_HDR_NAME_X + ED_HDR_NAME_W + 6, 24, 12.0f, C_ACCENT, "\xE2\x97\x8F");
-    /* category dropdown */
+        pd_fb_text(&fb, ED_HDR_NAME_X + ED_HDR_NAME_W + 6, ED_HDR_NAME_Y + 18, 12.0f, C_ACCENT, "\xE2\x97\x8F");
+    /* ---- Category row ---- */
+    pd_fb_text(&fb, 12, ED_CAT_Y + 18, 12.5f, C_DIM, "Category");
     {
         PdRect r = { ED_CAT_X, ED_CAT_Y, ED_CAT_W, ED_CAT_H };
         pd_fb_fill_round(&fb, r, 5, C_PANEL2);
@@ -535,7 +571,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 34, r.h }, 12.5f, C_TEXT, 0, pd_patch_category_name(ed->patch.category));
         pd_fb_text(&fb, r.x + r.w - 22, r.y + 18, 12.0f, C_DIM, "\xE2\x96\xBC");
     }
-    /* programme dropdown */
+    /* ---- Programme row (base factory kit; pads/keys follow it) ---- */
+    pd_fb_text(&fb, 12, ED_PROG_Y + 18, 12.5f, C_DIM, "Programme");
     {
         PdRect r = { ED_PROG_X, ED_PROG_Y, ED_PROG_W, ED_PROG_H };
         pd_fb_fill_round(&fb, r, 5, C_PANEL2);
@@ -543,6 +580,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 34, r.h }, 12.5f, C_TEXT, 0, pd_engine_program_name(prog));
         pd_fb_text(&fb, r.x + r.w - 22, r.y + 18, 12.0f, C_DIM, "\xE2\x96\xBC");
     }
+    draw_button(&fb, ed, (PdRect){ ED_BTN_COPY_X, ED_BTN_Y, ED_BTN_COPY_W, ED_BTN_H }, "Copy preset", 1);
     draw_button(&fb, ed, (PdRect){ ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H }, "Import .pd", 1);
     draw_button(&fb, ed, (PdRect){ ED_BTN_EXPORT_X, ED_BTN_Y, ED_BTN_EXPORT_W, ED_BTN_H }, "Export .pd", 1);
     draw_button(&fb, ed, (PdRect){ ED_BTN_FW_X, ED_BTN_Y, ED_BTN_FW_W, ED_BTN_H }, "Export FW", 1);
@@ -723,7 +761,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         {
             float ly0 = ED_GM_Y;
             int note;
-            pd_fb_text(&fb, 12, 128, 12.0f, C_DIM, "INCOMING MIDI NOTES 35-81 PLAY THESE - CLICK TO AUDITION");
+            pd_fb_text(&fb, 12, ED_TAB_Y + ED_TAB_H + 18, 12.0f, C_DIM, "INCOMING MIDI NOTES 35-81 PLAY THESE - CLICK TO AUDITION");
             for (note = 35; note <= 81; note++)
             {
                 int idx = note - 35;
@@ -840,19 +878,9 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         }
     }
 
-    /* pad-name field (pads tab footer) */
-    if (ed->tab == TAB_PADS && pd_engine_is_pad_program(prog))
-    {
-        pd_fb_text(&fb, 12, 580, 11.5f, C_DIM, "Pad title:");
-        draw_text_field(&fb, ed, (PdRect){ 12, 612, 170, 24 }, ed->pad_name_buf, ed->focus == TF_PADNAME, 12.0f);
-    }
+    /* (pad title lives in the Drum Designer dialog) */
 
-    /* status line */
-    if (ed->status_ticks > 0 && ed->status[0])
-    {
-        PdRect sr = { 606, 6, 264, 20 };
-        pd_fb_text_align(&fb, sr, 11.5f, C_DIM, 2, ed->status);
-    }
+    /* (status line lives in the header title row) */
 
     /* ---- Drum Designer dialog ---- */
     if (ed->dialog == DLG_DRUM)
@@ -872,18 +900,21 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                  ed->cur_designed ? " · edited" : "");
         pd_fb_text(&fb, dx + 16, dy + 44, 11.5f, C_DIM, sub);
         draw_button(&fb, ed, (PdRect){ dx + ED_DZ_W - 44, dy + 8, 36, 28 }, "X", 1);
+        /* pad title (firmware Drum Designer shows the pad's name here too) */
+        pd_fb_text(&fb, dx + 16, dy + 68, 12.0f, C_DIM, "PAD TITLE");
+        draw_text_field(&fb, ed, (PdRect){ dx + 140, dy + 50, 440, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f);
+        pd_fb_text(&fb, dx + 16, dy + 94, 10.5f, C_FAINT, "blank = derived name");
         /* kind dropdown */
-        pd_fb_text(&fb, dx + 16, dy + 74, 12.0f, C_DIM, "INSTRUMENT");
+        pd_fb_text(&fb, dx + 16, dy + 118, 12.0f, C_DIM, "INSTRUMENT");
         {
-            PdRect r = { dx + 140, dy + 56, 440, 30 };
-            (void)r;
+            PdRect r = { dx + 140, dy + 100, 440, 30 };
             pd_fb_fill_round(&fb, r, 5, C_PANEL2);
             pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
             pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 34, r.h }, 12.5f, C_TEXT, 0,
                              ed->cur.kind == 0 ? "Factory sound" : ks->name);
             pd_fb_text(&fb, r.x + r.w - 22, r.y + 20, 12.0f, C_DIM, "\xE2\x96\xBC");
         }
-        fy = dy + 116;
+        fy = dy + 146;
         if (ks->freq_label[0])
         {
             float mn, mx, v;
@@ -1306,6 +1337,30 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                     ed->fb_mode == FB_IMPORT ? "Import" : "Export", 1);
         draw_button(&fb, ed, (PdRect){ ED_FB_X + ED_FB_W - 110, ED_FB_Y + ED_FB_H - 48, 94, 34 },
                     "Cancel", 1);
+    }
+
+    /* ---- Copy preset dialog ---- */
+    if (ed->dialog == DLG_COPY)
+    {
+        float dx = ED_CP_X, dy = ED_CP_Y;
+        pd_fb_fill(&fb, (PdRect){ 0, 0, ED_W, ED_H }, pd_rgba(0, 0, 0, 150));
+        pd_fb_fill_round(&fb, (PdRect){ dx, dy, ED_CP_W, ED_CP_H }, 10, C_PANEL);
+        pd_fb_border_round(&fb, (PdRect){ dx, dy, ED_CP_W, ED_CP_H }, 10, 2, C_ACCENT);
+        pd_fb_text(&fb, dx + 16, dy + 28, 15.0f, C_ACCENT, "COPY PRESET");
+        draw_button(&fb, ed, (PdRect){ dx + ED_CP_W - 44, dy + 8, 36, 28 }, "X", 1);
+        pd_fb_text(&fb, dx + 16, dy + 70, 12.0f, C_DIM, "New name");
+        draw_text_field(&fb, ed, (PdRect){ dx + 110, dy + 52, 260, 28 }, ed->copy_name_buf, ed->focus == TF_COPYNAME, 12.0f);
+        pd_fb_text(&fb, dx + 16, dy + 110, 12.0f, C_DIM, "Category");
+        {
+            PdRect r = { dx + 110, dy + 92, 260, 28 };
+            const char *txt = ed->copy_category < 0 ? "Same category" : pd_patch_category_name(ed->copy_category);
+            pd_fb_fill_round(&fb, r, 5, C_PANEL2);
+            pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
+            pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 34, r.h }, 12.5f, C_TEXT, 0, txt);
+            pd_fb_text(&fb, r.x + r.w - 22, r.y + 19, 12.0f, C_DIM, "\xE2\x96\xBC");
+        }
+        draw_button_hot(&fb, ed, (PdRect){ dx + 110, dy + 132, 120, 32 }, "COPY");
+        draw_button(&fb, ed, (PdRect){ dx + 240, dy + 132, 120, 32 }, "CANCEL", 1);
     }
 
     if (ed->dd_open != DD_NONE) draw_dropdown_list(&fb, ed);

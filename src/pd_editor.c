@@ -111,8 +111,13 @@ void pd_editor_load_pad(PdEditor *ed, int pad)
         else ed->cur = ds;
         ed->cur.kind = 0;
     }
-    ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, ed->patch.padNames[pad]);
-    ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, ed->patch.padNames[pad]);
+    /* The pad title field (one buffer, TF_PADTITLE) always shows the
+       stored custom title of the selected pad, empty when unset. */
+    if (ed->focus != TF_PADTITLE)
+    {
+        ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, ed->patch.padNames[pad]);
+        ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, ed->patch.padNames[pad]);
+    }
 }
 
 void pd_editor_push_cur(PdEditor *ed)
@@ -551,8 +556,8 @@ static char *ed_focus_buf(PdEditor *ed, int *max)
     switch (ed->focus)
     {
     case TF_PATCHNAME: *max = (int)sizeof ed->patch_name_buf; return ed->patch_name_buf;
-    case TF_PADNAME: *max = (int)sizeof ed->pad_name_buf; return ed->pad_name_buf;
-    case TF_PADTITLE: *max = (int)sizeof ed->pad_title_buf; return ed->pad_title_buf;
+    case TF_PADNAME: case TF_PADTITLE: *max = (int)sizeof ed->pad_title_buf; return ed->pad_title_buf;
+    case TF_COPYNAME: *max = (int)sizeof ed->copy_name_buf; return ed->copy_name_buf;
     case TF_FBDIR: *max = (int)sizeof ed->fb_dir; return ed->fb_dir;
     case TF_FBFNAME: *max = (int)sizeof ed->fb_name; return ed->fb_name;
     default: *max = 0; return NULL;
@@ -563,10 +568,9 @@ static void ed_commit_text(PdEditor *ed)
 {
     if (ed->focus == TF_PATCHNAME)
         pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
-    else if (ed->focus == TF_PADNAME)
-        pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_name_buf);
-    else if (ed->focus == TF_PADTITLE)
+    else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
         pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
+    /* TF_COPYNAME is committed by the copy dialog's button handler */
 }
 
 static void ed_blur(PdEditor *ed)
@@ -798,6 +802,8 @@ static void ed_audition(PdEditor *ed, int pad, int on)
     if (on) ed->flash[pad] = 12;
 }
 
+static void ed_inst_slot_from_kind(int kind, PDDesignSlot *out);
+
 static void ed_set_kind(PdEditor *ed, int kind)
 {
     if (kind < 0) kind = 0;
@@ -824,7 +830,27 @@ static void ed_set_kind(PdEditor *ed, int kind)
             ed->cur.cym.diameter = 42; ed->cur.cym.thickness = 1.2f;
             ed->cur.cym.bell = 0.4f; ed->cur.cym.wash = 0.5f; ed->cur.cym.strike = 0.6f;
         }
-        if (ed->cur.freq <= 0.0f && kind != 16 && kind != 17) ed->cur.freq = 440.0f;
+        /* Seed freq/p1/p2 from the kind defaults (firmware KINDS[id].d)
+           only when coming from the factory placeholder (kind 0) or a
+           zeroed-out slot, so real edits are never clobbered. */
+        if ((was == 0 || was == kind) && kind != 16 && kind != 17 &&
+            ed->cur.freq <= 0.0f && ed->cur.p1 == 0.0f && ed->cur.p2 == 0.0f)
+        {
+            PDDesignSlot def;
+            ed_inst_slot_from_kind(kind, &def);
+            ed->cur.freq = def.freq;
+            ed->cur.p1 = def.p1;
+            ed->cur.p2 = def.p2;
+        }
+        else if (was != kind && kind != 16 && kind != 17 &&
+                 (ed->cur.freq <= 0.0f || ed->cur.p1 < 0.0f))
+        {
+            PDDesignSlot def;
+            ed_inst_slot_from_kind(kind, &def);
+            if (ed->cur.freq <= 0.0f) ed->cur.freq = def.freq;
+            if (ed->cur.p1 < 0.0f) ed->cur.p1 = def.p1;
+            if (ed->cur.p2 < 0.0f) ed->cur.p2 = def.p2;
+        }
         if (ed->cur.gain <= 0.0f) ed->cur.gain = 1.0f;
     }
     pd_editor_push_cur(ed);
@@ -835,7 +861,9 @@ static void ed_set_kind(PdEditor *ed, int kind)
 typedef struct PdInstEntry
 {
     char label[64];
+    char group[40];         /* firmware optgroup heading ("" = none) */
     int gm_note;            /* 0 = none */
+    int is_heading;         /* group heading row (not pickable) */
     PDDesignSlot slot;
 } PdInstEntry;
 
@@ -872,11 +900,32 @@ static void ed_inst_slot_from_kind(int kind, PDDesignSlot *out)
     }
 }
 
+/* Mirror of buildPadInstruments() in the firmware editor: every
+   instrument a pad can be set to, grouped, never filtered.
+   Groups (headings are rows with is_heading=1):
+     GM drums (35..81), <Program> pads for 0..7,16, Physical · drums/
+   metals/cymbals/percussion, Geometry starting points, Designer voices. */
+static int ed_inst_add_heading_at(int n, const char *group)
+{
+    PdInstEntry *e;
+    if (n < 0 || n >= DD_MAX_ITEMS) return n;
+    e = &g_inst_cache[n];
+    memset(e, 0, sizeof *e);
+    e->is_heading = 1;
+    ed_copy(e->group, (int)sizeof e->group, group);
+    ed_copy(e->label, (int)sizeof e->label, group);
+    return n + 1;
+}
+#define ed_inst_add_heading(g) ed_inst_add_heading_at(n, (g))
+
 static const PdInstEntry *ed_inst_list(int *count)
 {
     int n = 0, i, note, p, k;
     if (g_inst_count >= 0) { *count = g_inst_count; return g_inst_cache; }
+    memset(g_inst_cache, 0, sizeof g_inst_cache);
 
+    /* GM drums */
+    n = ed_inst_add_heading("GM drums");
     for (note = 35; note <= 81 && n < DD_MAX_ITEMS; note++)
     {
         PDDesignSlot gm;
@@ -884,49 +933,68 @@ static const PdInstEntry *ed_inst_list(int *count)
         if (!pd_engine_gm_instrument(note, &gm)) continue;
         g_inst_cache[n].gm_note = note;
         g_inst_cache[n].slot = gm;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "GM drums");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%d %s", note, pd_engine_gm_name(note));
         n++;
     }
-    for (p = 0; p < pd_engine_program_count() && n < DD_MAX_ITEMS; p++)
+    /* factory-kit pads, program order 0..7,16 (firmware order) */
     {
-        int pad;
-        if (!pd_engine_is_pad_program(p)) continue;
-        for (pad = 0; pad < 16 && n < DD_MAX_ITEMS; pad++)
+        static const int prog_order[9] = { 0, 1, 2, 3, 4, 5, 6, 7, 16 };
+        int pi;
+        for (pi = 0; pi < 9 && n < DD_MAX_ITEMS; pi++)
         {
-            PDDesignSlot fs;
-            memset(&fs, 0, sizeof fs);
-            if (!pd_engine_factory_pad(p, pad, &fs)) continue;
-            g_inst_cache[n].gm_note = 0;
-            g_inst_cache[n].slot = fs;
-            snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s",
-                     pd_engine_factory_pad_name(p, pad));
-            n++;
+            int pad;
+            char grp[48];
+            p = prog_order[pi];
+            snprintf(grp, sizeof grp, "%s pads", pd_engine_program_name(p));
+            n = ed_inst_add_heading(grp);
+            if (n >= DD_MAX_ITEMS) break;
+            for (pad = 0; pad < 16 && n < DD_MAX_ITEMS; pad++)
+            {
+                PDDesignSlot fs;
+                memset(&fs, 0, sizeof fs);
+                if (!pd_engine_factory_pad(p, pad, &fs)) continue;
+                g_inst_cache[n].gm_note = 0;
+                g_inst_cache[n].slot = fs;
+                ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, grp);
+                snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%d %s",
+                         pd_engine_pad_note(p, pad), pd_engine_factory_pad_name(p, pad));
+                n++;
+            }
         }
     }
+    /* Physical Designer presets (firmware family order: drums, metals, cymbals, percussion) */
+    n = ed_inst_add_heading("Physical - drums");
     for (i = 0; i < PD_DRUM_ITEM_COUNT && n < DD_MAX_ITEMS; i++)
     {
         PDDesignSlot s; memset(&s, 0, sizeof s);
         s.kind = 16; s.geo = PD_DRUM_ITEMS[i].geo; s.pan = PD_DRUM_ITEMS[i].pan; s.gain = 1.0f;
         g_inst_cache[n].gm_note = 0; g_inst_cache[n].slot = s;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "Physical - drums");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s", PD_DRUM_ITEMS[i].name);
         n++;
     }
+    n = ed_inst_add_heading("Physical - metals");
     for (i = 0; i < PD_METAL_ITEM_COUNT && n < DD_MAX_ITEMS; i++)
     {
         PDDesignSlot s; memset(&s, 0, sizeof s);
         s.kind = 16; s.geo = PD_METAL_ITEMS[i].geo; s.pan = PD_METAL_ITEMS[i].pan; s.gain = 1.0f;
         g_inst_cache[n].gm_note = 0; g_inst_cache[n].slot = s;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "Physical - metals");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s", PD_METAL_ITEMS[i].name);
         n++;
     }
+    n = ed_inst_add_heading("Physical - cymbals");
     for (i = 0; i < PD_CYM_ITEM_COUNT && n < DD_MAX_ITEMS; i++)
     {
         PDDesignSlot s; memset(&s, 0, sizeof s);
         s.kind = 17; s.cym = PD_CYM_ITEMS[i].cym; s.pan = PD_CYM_ITEMS[i].pan; s.gain = 1.0f;
         g_inst_cache[n].gm_note = 0; g_inst_cache[n].slot = s;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "Physical - cymbals");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s", PD_CYM_ITEMS[i].name);
         n++;
     }
+    n = ed_inst_add_heading("Physical - percussion");
     for (i = 0; i < PD_PERC_ITEM_COUNT && n < DD_MAX_ITEMS; i++)
     {
         PDDesignSlot s; int kind; float f, p1, p2;
@@ -936,22 +1004,30 @@ static const PdInstEntry *ed_inst_list(int *count)
         s.kind = (uint8_t)kind; s.freq = f; s.p1 = p1; s.p2 = p2;
         s.pan = PD_PERC_ITEMS[i].pan; s.gain = 1.0f;
         g_inst_cache[n].gm_note = 0; g_inst_cache[n].slot = s;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "Physical - percussion");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s", PD_PERC_ITEMS[i].name);
         n++;
     }
+    /* Geometry starting points */
+    n = ed_inst_add_heading("Geometry starting points");
     for (i = 0; i < PD_GEO_PRESET_COUNT && n < DD_MAX_ITEMS; i++)
     {
         PDDesignSlot s; memset(&s, 0, sizeof s);
         s.kind = 16; s.geo = PD_GEO_PRESETS[i].geo; s.gain = 1.0f;
         g_inst_cache[n].gm_note = 0; g_inst_cache[n].slot = s;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "Geometry starting points");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s", PD_GEO_PRESETS[i].name);
         n++;
     }
+    /* Designer voices (raw KINDS defaults, kind 11 Bar excluded like the firmware) */
+    n = ed_inst_add_heading("Designer voices");
     for (k = 1; k <= 17 && n < DD_MAX_ITEMS; k++)
     {
         PDDesignSlot s;
+        if (k == 11) continue;   /* firmware KINDS has no 11 entry */
         ed_inst_slot_from_kind(k, &s);
         g_inst_cache[n].gm_note = 0; g_inst_cache[n].slot = s;
+        ed_copy(g_inst_cache[n].group, (int)sizeof g_inst_cache[n].group, "Designer voices");
         snprintf(g_inst_cache[n].label, sizeof g_inst_cache[n].label, "%s", pd_editor_kind_spec(k)->name);
         n++;
     }
@@ -994,7 +1070,7 @@ int pd_editor_inst_index_for_pad(PdEditor *ed, int pad)
         want.ens = ed->patch.ens[pad];
     }
     for (i = 0; i < count; i++)
-        if (ed_slot_matches(&list[i].slot, &want)) return i;
+        if (!list[i].is_heading && ed_slot_matches(&list[i].slot, &want)) return i;
     return -1;
 }
 
@@ -1050,6 +1126,10 @@ static int ed_hit_pad(float lx, float ly)
 
 static void ed_open_dialog(PdEditor *ed, int dlg)
 {
+    /* Always re-read the selected pad's live design (firmware
+       renderDesigner() reads current(sel) fresh on open). */
+    pd_editor_sync_params(ed);
+    pd_editor_load_pad(ed, ed->sel_pad);
     ed->dialog = dlg;
     ed->dd_open = DD_NONE;
     if (dlg == DLG_PHYS)
@@ -1174,6 +1254,13 @@ static int ed_dd_items(PdEditor *ed, const char **labels, float *values)
     case DD_CATEGORY:
         for (i = 0; i < 3; i++, n++) { ed_copy(buf[n], 64, pd_patch_category_name(i)); vals[n] = (float)i; }
         break;
+    case DD_COPYCAT:
+    {
+        static const char *const cats[4] = { "Same category", "Drum Kits", "Percussion", "Keys" };
+        for (i = 0; i < 4 && n < DD_MAX_ITEMS; i++, n++)
+        { ed_copy(buf[n], 64, cats[i]); vals[n] = (float)(i - 1); }
+        break;
+    }
     case DD_KIND:
         for (i = 0; i <= 17 && n < DD_MAX_ITEMS; i++)
         {
@@ -1262,6 +1349,19 @@ const char *pd_editor_inst_label(int idx)
     return list[idx].label;
 }
 
+int pd_editor_dd_is_heading(PdEditor *ed, int idx)
+{
+    int count;
+    const PdInstEntry *list;
+    if (ed->dd_open == DD_PADINST)
+    {
+        list = ed_inst_list(&count);
+        if (idx < 0 || idx >= count) return 0;
+        return list[idx].is_heading;
+    }
+    return 0;
+}
+
 static void ed_dd_pick(PdEditor *ed, int idx)
 {
     float vals[DD_MAX_ITEMS];
@@ -1282,15 +1382,29 @@ static void ed_dd_pick(PdEditor *ed, int idx)
     {
         int count;
         const PdInstEntry *list = ed_inst_list(&count);
-        if (idx >= 0 && idx < count)
+        if (idx >= 0 && idx < count && !list[idx].is_heading)
         {
+            /* mirror firmware gm-pad-set: commit the design with the
+               instrument as the pad title */
             ed->cur = list[idx].slot;
             pd_editor_push_cur(ed);
+            if (list[idx].label[0])
+            {
+                char nm[64];
+                snprintf(nm, sizeof nm, "%s", list[idx].label);
+                pd_instance_set_pad_name(ed->inst, ed->sel_pad, nm);
+                ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, nm);
+                ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, nm);
+                pd_editor_sync_params(ed);
+            }
             ed_audition(ed, ed->sel_pad, 1);
             ed->pressed_pad = ed->sel_pad;
         }
         break;
     }
+    case DD_COPYCAT:
+        ed->copy_category = (int)v;
+        break;
     case DD_MATERIAL: ed->cur.geo.material = (PDMaterial)(int)v; pd_editor_push_cur(ed); break;
     case DD_SHAPE: ed->cur.geo.shape = (PDShape)(int)v; pd_editor_push_cur(ed); break;
     case DD_CYM_PROFILE: ed->cur.cym.profile = (int)v; pd_editor_push_cur(ed); break;
@@ -1299,8 +1413,8 @@ static void ed_dd_pick(PdEditor *ed, int idx)
     case DD_MEMB_P2: pd_editor_field_set(ed, DF_P2, v); break;
     case DD_CYM_P1: pd_editor_field_set(ed, DF_P1, v); break;
     case DD_PERC_MATERIAL:
-        /* percussion material flows through pd_perc_low */
-        ed_phys_apply_item(ed);
+        ed->phys_perc_material = (int)v;
+        ed_phys_recompute_perc(ed);
         break;
     default: break;
     }
@@ -1423,37 +1537,69 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         int nrows = 0;
         const char *labels[DD_MAX_ITEMS];
         float vals[DD_MAX_ITEMS];
-        float list_y = 0, list_h = 0;
-        /* the draw code owns the geometry; recompute via a shared helper */
         extern void pd_editor_dd_geometry(PdEditor *ed, float *x, float *y, float *w, float *h, int *rows);
         float dx, dy, dw, dh;
         int rows;
+        float sb_x0 = 0;
         nrows = ed_dd_items(ed, labels, vals);
         pd_editor_dd_geometry(ed, &dx, &dy, &dw, &dh, &rows);
-        list_y = dy; list_h = dh;
+        if (nrows > rows) sb_x0 = dx + dw - 14;
+        /* scrollbar drag */
+        if (nrows > rows && ed_in_rect(lx, ly, sb_x0, dy, 14, dh))
+        {
+            float t = (ly - dy) / (dh > 0 ? dh : 1);
+            int maxs = nrows - rows;
+            ed->dd_scroll = (int)(t * (float)maxs + 0.5f);
+            ed->dd_dragging = 1;
+            return;
+        }
+        if (ed->dd_dragging) { ed->dd_dragging = 0; return; }
         if (ed_in_rect(lx, ly, dx, dy, dw, dh))
         {
-            int idx = (int)((ly - dy) / 24.0f);
-            if (idx >= 0 && idx < nrows) ed_dd_pick(ed, idx);
+            int idx = ed->dd_scroll + (int)((ly - dy) / 24.0f);
+            if (idx >= 0 && idx < nrows && !pd_editor_dd_is_heading(ed, idx)) ed_dd_pick(ed, idx);
+            else if (idx >= 0 && idx < nrows) { /* heading: stay open */ }
             else ed->dd_open = DD_NONE;
             return;
         }
         ed->dd_open = DD_NONE;
-        (void)list_y; (void)list_h;
         return;
     }
 
     /* dialogs */
+    if (ed->dialog == DLG_COPY)
+    {
+        float dx = ED_CP_X, dy = ED_CP_Y;
+        if (!ed_in_rect(lx, ly, dx, dy, ED_CP_W, ED_CP_H)) { ed->dialog = DLG_NONE; ed->focus = TF_NONE; return; }
+        if (ed_in_rect(lx, ly, dx + ED_CP_W - 44, dy + 8, 36, 28)) { ed->dialog = DLG_NONE; ed->focus = TF_NONE; return; }
+        if (ed_in_rect(lx, ly, dx + 110, dy + 52, 260, 28)) { ed->focus = TF_COPYNAME; return; }
+        if (ed_in_rect(lx, ly, dx + 110, dy + 92, 260, 28)) { ed->dd_open = DD_COPYCAT; ed->dd_scroll = 0; return; }
+        if (ed_in_rect(lx, ly, dx + 110, dy + 132, 120, 32))
+        {
+            pd_instance_copy_preset(ed->inst, ed->copy_name_buf, ed->copy_category);
+            pd_editor_sync_params(ed);
+            ed_copy(ed->patch_name_buf, (int)sizeof ed->patch_name_buf, ed->patch.name);
+            pd_editor_set_status(ed, "Preset copied");
+            ed->dialog = DLG_NONE;
+            ed->focus = TF_NONE;
+            return;
+        }
+        if (ed_in_rect(lx, ly, dx + 240, dy + 132, 120, 32)) { ed->dialog = DLG_NONE; ed->focus = TF_NONE; return; }
+        return;
+    }
+
     if (ed->dialog == DLG_DRUM)
     {
         float dx = ED_DZ_X, dy = ED_DZ_Y;
         const KindSpec *ks = pd_editor_kind_spec(ed->cur.kind);
-        float fy = dy + 116;
+        float fy = dy + 146;
         if (!ed_in_rect(lx, ly, dx, dy, ED_DZ_W, ED_DZ_H)) { ed_close_dialog(ed); return; }
         /* close */
         if (ed_in_rect(lx, ly, dx + ED_DZ_W - 44, dy + 8, 36, 28)) { ed_close_dialog(ed); return; }
+        /* pad title */
+        if (ed_in_rect(lx, ly, dx + 140, dy + 50, 440, 28)) { ed->focus = TF_PADTITLE; return; }
         /* kind dropdown */
-        if (ed_in_rect(lx, ly, dx + 140, dy + 56, 440, 30)) { ed->dd_open = DD_KIND; return; }
+        if (ed_in_rect(lx, ly, dx + 140, dy + 100, 440, 30)) { ed->dd_open = DD_KIND; ed->dd_scroll = 0; return; }
         /* fields */
         if (ks->freq_label[0] && ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
         { ed_try_slider(ed, lx, ly, dx + 140, fy, 440, 28, DRAG_SLIDER_FIELD, DF_FREQ); return; }
@@ -1564,9 +1710,9 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             {
                 static const int gf[8] = { DF_GW, DF_GH, DF_GD, DF_WALL, DF_TENSION, DF_DAMP, DF_STRIKE, DF_WIRES };
                 int i;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_SHAPE; return; }
+                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_SHAPE; ed->dd_scroll = 0; return; }
                 fy += 34;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_MATERIAL; return; }
+                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_MATERIAL; ed->dd_scroll = 0; return; }
                 fy += 34;
                 for (i = 0; i < 8; i++)
                 {
@@ -1579,9 +1725,9 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             {
                 static const int cf[5] = { DF_CYMDIAM, DF_CYMTHICK, DF_CYMBELL, DF_CYMWASH, DF_CYMSTRIKE };
                 int i;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_PROFILE; return; }
+                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_PROFILE; ed->dd_scroll = 0; return; }
                 fy += 34;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_MATERIAL; return; }
+                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_MATERIAL; ed->dd_scroll = 0; return; }
                 fy += 34;
                 for (i = 0; i < 5; i++)
                 {
@@ -1594,7 +1740,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             {
                 static const int pf[3] = { DF_PERCSIZE, DF_PERCDAMP, DF_PERCSTRIKE };
                 int i;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_PERC_MATERIAL; return; }
+                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_PERC_MATERIAL; ed->dd_scroll = 0; return; }
                 fy += 34;
                 for (i = 0; i < 3; i++)
                 {
@@ -1639,16 +1785,26 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         return;
     }
 
-    /* text fields */
+    /* text fields / header dropdowns */
     if (ed_in_rect(lx, ly, ED_HDR_NAME_X, ED_HDR_NAME_Y, ED_HDR_NAME_W, ED_HDR_NAME_H))
     { ed_commit_text(ed); ed->focus = TF_PATCHNAME; return; }
-    if (ed_in_rect(lx, ly, 12, 612, 170, 24))
-    { ed_commit_text(ed); ed->focus = TF_PADNAME; return; }
-    if (ed_in_rect(lx, ly, ED_PROG_X, ED_PROG_Y, ED_PROG_W, ED_PROG_H)) { ed->dd_open = DD_PROGRAM; return; }
-    if (ed_in_rect(lx, ly, ED_CAT_X, ED_CAT_Y, ED_CAT_W, ED_CAT_H)) { ed->dd_open = DD_CATEGORY; return; }
+    if (ed_in_rect(lx, ly, ED_PROG_X, ED_PROG_Y, ED_PROG_W, ED_PROG_H)) { ed->dd_open = DD_PROGRAM; ed->dd_scroll = 0; return; }
+    if (ed_in_rect(lx, ly, ED_CAT_X, ED_CAT_Y, ED_CAT_W, ED_CAT_H)) { ed->dd_open = DD_CATEGORY; ed->dd_scroll = 0; return; }
     if (ed->focus != TF_NONE) ed_blur(ed);
 
     /* header buttons */
+    if (ed_in_rect(lx, ly, ED_BTN_COPY_X, ED_BTN_Y, ED_BTN_COPY_W, ED_BTN_H))
+    {
+        /* open the Copy preset dialog, seeded with "<name> Copy" */
+        char seed[PD_PATCH_NAME_MAX];
+        snprintf(seed, sizeof seed, "%s Copy", ed->patch.name);
+        ed_copy(ed->copy_name_buf, (int)sizeof ed->copy_name_buf, seed);
+        ed->copy_category = ed->patch.category;
+        ed->dialog = DLG_COPY;
+        ed->dd_open = DD_NONE;
+        ed->focus = TF_NONE;
+        return;
+    }
     if (ed_in_rect(lx, ly, ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_IMPORT); return; }
     if (ed_in_rect(lx, ly, ED_BTN_EXPORT_X, ED_BTN_Y, ED_BTN_EXPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_EXPORT_JSON); return; }
     if (ed_in_rect(lx, ly, ED_BTN_FW_X, ED_BTN_Y, ED_BTN_FW_W, ED_BTN_H)) { ed_fb_open(ed, FB_EXPORT_BIN); return; }
@@ -1723,7 +1879,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             /* toolbar */
             if (ed_in_rect(lx, ly, 12, ED_PADBAR_Y, 96, ED_PADBAR_H)) { ed_open_dialog(ed, DLG_DRUM); return; }
             if (ed_in_rect(lx, ly, 114, ED_PADBAR_Y, 110, ED_PADBAR_H)) { ed_open_dialog(ed, DLG_PHYS); return; }
-            if (ed_in_rect(lx, ly, 230, ED_PADBAR_Y, 296, ED_PADBAR_H)) { ed->dd_open = DD_PADINST; return; }
+            if (ed_in_rect(lx, ly, 230, ED_PADBAR_Y, 296, ED_PADBAR_H)) { ed->dd_open = DD_PADINST; ed->dd_scroll = 0; return; }
             if (ed_in_rect(lx, ly, 532, ED_PADBAR_Y, 150, ED_PADBAR_H))
             {
                 int inst = pd_editor_inst_index_for_pad(ed, ed->sel_pad);
@@ -1886,6 +2042,12 @@ void pd_editor_scroll(PdEditor *ed, int px, int py, int delta_lines)
         ed->phys_rscroll -= delta_lines * 34;
         if (ed->phys_rscroll < 0) ed->phys_rscroll = 0;
         if (ed->phys_rscroll > 420) ed->phys_rscroll = 420;
+        return;
+    }
+    if (ed->dd_open != DD_NONE)
+    {
+        ed->dd_scroll -= delta_lines * 3;
+        if (ed->dd_scroll < 0) ed->dd_scroll = 0;
         return;
     }
     if (ed->tab == TAB_GM && ed_in_rect(lx, ly, ED_GM_X, ED_GM_Y, ED_GM_W, ED_GM_H))

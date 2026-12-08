@@ -623,6 +623,18 @@ void pd_instance_set_patch_category(PdInstance *inst, int category)
     pd_unlock(inst);
 }
 
+void pd_instance_copy_preset(PdInstance *inst, const char *new_name, int category)
+{
+    if (!inst) return;
+    pd_lock(inst);
+    if (new_name && new_name[0])
+        pd_patch_sanitize_name(inst->patch.name, PD_PATCH_NAME_MAX, new_name, inst->patch.name);
+    if (category >= 0 && category < PD_CAT_COUNT)
+        inst->patch.category = category;
+    inst->dirty = 1;
+    pd_unlock(inst);
+}
+
 void pd_instance_set_pad_name(PdInstance *inst, int pad, const char *name)
 {
     if (!inst || pad < 0 || pad >= PD_PATCH_SLOTS || !name) return;

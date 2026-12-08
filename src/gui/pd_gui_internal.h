@@ -63,11 +63,16 @@ static inline void pd_gui_common_init(PdGuiCommon *g, PdPlugin *plugin)
     pd_gui_fb_resize(g, g->logical_w, g->logical_h);
 }
 
+/* Frees the editor + framebuffer only. The caller owns the enclosing
+ * Gul struct (common is embedded by value) and must free that itself —
+ * freeing g here was a double-free (crash on window close in Reason). */
 static inline void pd_gui_common_destroy(PdGuiCommon *g)
 {
+    if (!g) return;
     pd_editor_destroy(g->ed);
     free(g->fb);
-    free(g);
+    g->ed = NULL;
+    g->fb = NULL;
 }
 
 static inline void pd_gui_draw_now(PdGuiCommon *g)

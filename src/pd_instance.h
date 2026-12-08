@@ -52,6 +52,10 @@ int  pd_instance_is_dirty(PdInstance *inst);
 void pd_instance_set_patch_name(PdInstance *inst, const char *name);
 void pd_instance_set_patch_category(PdInstance *inst, int category);
 void pd_instance_set_pad_name(PdInstance *inst, int pad, const char *name);
+/* Copy the working patch under a new name/category in the mirror (the
+   editor's "Copy preset" action; also marks it dirty so it can be
+   exported/saved as a distinct patch). Category -1 keeps the current. */
+void pd_instance_copy_preset(PdInstance *inst, const char *new_name, int category);
 
 /* Drum Designer slots for one program (editor path). */
 void pd_instance_design_set_slot(PdInstance *inst, int program, int pad, const PDDesignSlot *slot);
