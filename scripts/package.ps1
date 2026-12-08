@@ -28,7 +28,8 @@ if (-not $iscc) {
 }
 if ($iscc) {
   $stage = (Resolve-Path $DistDir).Path
-  & $iscc "/DMyAppVersion=$Version" "/O$OutDir" "/DStageDir=$stage" "packaging\windows\physical-drummer.iss"
+  $repo = (Resolve-Path .).Path
+  & $iscc "/DMyAppVersion=$Version" "/O$OutDir" "/DStageDir=$stage" "/DRepoDir=$repo" "packaging\windows\physical-drummer.iss"
   if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
   Write-Host "installer built in $OutDir"
 } else {

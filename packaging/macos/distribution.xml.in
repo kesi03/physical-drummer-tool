@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="1">
+  <title>Physical Drummer @VERSION@</title>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_anywhere="false"/>
+  <background file="background.png" alignment="bottomleft" scaling="none"/>
+  <welcome file="welcome.rtf"/>
+  <readme file="readme.rtf"/>
+  <license file="license.rtf"/>
+  <choices-outline>
+    <line choice="physical-drummer"/>
+  </choices-outline>
+  <choice id="physical-drummer" title="Physical Drummer" description="Physical Drummer CLAP and VST3 plugin. Installs to /Library/Audio/Plug-Ins/VST3 and /Library/Audio/Plug-Ins/CLAP.">
+    <pkg-ref id="org.fmvibe.physical-drummer"/>
+  </choice>
+  <pkg-ref id="org.fmvibe.physical-drummer" version="@VERSION@" onConclusion="none">Physical-Drummer-component.pkg</pkg-ref>
+</installer-gui-script>

@@ -38,23 +38,70 @@ Version: $VERSION-1
 Section: sound
 Priority: optional
 Architecture: amd64
-Maintainer: Kester Simm
+Maintainer: Kester Simm <kesi03@icloud.com>
 Depends: libx11-6
 Description: Physical Drummer (CLAP + VST3)
  Physical-modelling drum and percussion workstation for CLAP and VST3
  hosts. Patches (.pd, JSON or firmware binary) are compatible with the
  VIBE FM Physical Drummer firmware.
+Homepage: https://github.com/kesi03/physical-drummer-tool
 EOF
 
   if command -v dpkg-deb >/dev/null 2>&1; then
-    dpkg-deb --build "$STAGE" "$OUT/physical-drummer_${VERSION}_amd64.deb"
+    dpkg-deb --build --root-owner-group "$STAGE" "$OUT/physical-drummer_${VERSION}_amd64.deb" 2>/dev/null \
+      || dpkg-deb --build "$STAGE" "$OUT/physical-drummer_${VERSION}_amd64.deb"
     echo "wrote $OUT/physical-drummer_${VERSION}_amd64.deb"
   else
     echo "dpkg-deb not found - skipping .deb" >&2
   fi
 
-  tar -czf "$OUT/physical-drummer-$VERSION-linux-x86_64.tar.gz" \
-      -C "$STAGE" usr/lib/vst3 usr/lib/clap usr/share/doc
+  # RPM via rpmbuild when available (same payload, /usr/lib layout)
+  if command -v rpmbuild >/dev/null 2>&1; then
+    RPMROOT="$OUT/rpmbuild"
+    rm -rf "$RPMROOT"
+    mkdir -p "$RPMROOT/BUILD" "$RPMROOT/RPMS" "$RPMROOT/SOURCES" "$RPMROOT/SPECS" "$RPMROOT/SRPMS"
+    cat > "$RPMROOT/SPECS/physical-drummer.spec" <<EOF
+Name:           physical-drummer
+Version:        $VERSION
+Release:        1%{?dist}
+Summary:        Physical Drummer (CLAP + VST3)
+License:        Apache-2.0
+URL:            https://github.com/kesi03/physical-drummer-tool
+Requires:       libX11.so.6()(64bit)
+%description
+Physical-modelling drum and percussion workstation for CLAP and VST3
+hosts. Patches (.pd, JSON or firmware binary) are compatible with the
+VIBE FM Physical Drummer firmware.
+%files
+/usr/lib/vst3/PhysicalDrummer.vst3
+/usr/lib/clap/PhysicalDrummer.clap
+/usr/share/doc/physical-drummer/
+EOF
+    rpmbuild --define "_topdir $RPMROOT" --define "_sourcedir $STAGE" \
+             --buildroot "$STAGE" -bb "$RPMROOT/SPECS/physical-drummer.spec" >/dev/null 2>&1 || true
+    found_rpm="$(find "$RPMROOT/RPMS" -name '*.rpm' 2>/dev/null | head -1 || true)"
+    if [ -n "$found_rpm" ]; then
+      cp "$found_rpm" "$OUT/physical-drummer-$VERSION-1.x86_64.rpm"
+      echo "wrote $OUT/physical-drummer-$VERSION-1.x86_64.rpm"
+    else
+      echo "rpmbuild produced no .rpm - skipping" >&2
+    fi
+  else
+    echo "rpmbuild not found - skipping .rpm (install rpm-build to enable)" >&2
+  fi
+
+  # Plain tarball with install.sh for manual/user installs
+  TARBALL="$OUT/tarball"
+  rm -rf "$TARBALL"
+  mkdir -p "$TARBALL"
+  cp -R "$DIST/PhysicalDrummer.vst3" "$TARBALL/"
+  cp "$DIST/PhysicalDrummer.clap" "$TARBALL/"
+  cp README.md LICENSE NOTICE "$TARBALL/" 2>/dev/null || true
+  mkdir -p "$TARBALL/presets"
+  cp presets/*.pd "$TARBALL/presets/" 2>/dev/null || true
+  cp packaging/linux/install.sh "$TARBALL/install.sh"
+  chmod +x "$TARBALL/install.sh"
+  tar -czf "$OUT/physical-drummer-$VERSION-linux-x86_64.tar.gz" -C "$TARBALL" .
   echo "wrote $OUT/physical-drummer-$VERSION-linux-x86_64.tar.gz"
 
 elif [ "$OS" = "macos" ]; then
@@ -64,11 +111,35 @@ elif [ "$OS" = "macos" ]; then
   cp -R "$DIST/Physical Drummer.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
   cp -R "$DIST/Physical Drummer.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
 
-  if command -v pkgbuild >/dev/null 2>&1; then
+  if command -v pkgbuild >/dev/null 2>&1 && command -v productbuild >/dev/null 2>&1; then
+    # component package (the payload), then a distribution package with
+    # welcome/readme/license panels for a professional install experience
+    COMP="$OUT/Physical-Drummer-component.pkg"
+    pkgbuild --root "$STAGE" --identifier org.fmvibe.physical-drummer \
+             --version "$VERSION" --install-location / "$COMP"
+    DIST_XML="$(mktemp -d)/distribution.xml"
+    sed "s/@VERSION@/$VERSION/g" packaging/macos/distribution.xml.in > "$DIST_XML"
+    EFEKT=""
+    # background is optional; productbuild tolerates its absence only with --no-background handling,
+    # so strip the element when no image is present.
+    if [ ! -f packaging/macos/background.png ]; then
+      EFEKT="$(dirname "$DIST_XML")/distribution.xml"
+      grep -v 'background file=' "$DIST_XML" > "$EFEKT" && mv "$EFEKT" "$DIST_XML"
+    fi
+    ( cd "$OUT" && productbuild --distribution "$DIST_XML" \
+        --package-path "$OUT" \
+        --resources "$ROOT/packaging/macos" \
+        "$OUT/Physical-Drummer-$VERSION.pkg" ) 2>/dev/null \
+      || pkgbuild --root "$STAGE" --identifier org.fmvibe.physical-drummer \
+           --version "$VERSION" --install-location / \
+           "$OUT/Physical-Drummer-$VERSION.pkg"
+    rm -f "$COMP"
+    echo "wrote $OUT/Physical-Drummer-$VERSION.pkg"
+  elif command -v pkgbuild >/dev/null 2>&1; then
     pkgbuild --root "$STAGE" --identifier org.fmvibe.physical-drummer \
              --version "$VERSION" --install-location / \
              "$OUT/Physical-Drummer-$VERSION.pkg"
-    echo "wrote $OUT/Physical-Drummer-$VERSION.pkg"
+    echo "wrote $OUT/Physical-Drummer-$VERSION.pkg (component only; productbuild unavailable)"
   else
     echo "pkgbuild not found - skipping .pkg" >&2
   fi
