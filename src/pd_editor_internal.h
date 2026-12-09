@@ -171,6 +171,14 @@ typedef struct PdEditor
 
     int phys_family;            /* 0 drums, 1 cymbals, 2 metals, 3 percussion */
     int phys_item;              /* index into the family list */
+    /* Committed physical-preset provenance per pad (firmware d.phys.id):
+       the preset name a kind16/17 pad's design came from. Display-name
+       resolution uses it so designer value tweaks never rename a pad.
+       phys_draft_name is the open designer's uncommitted draft preset,
+       promoted to phys_name[sel_pad] by the next commit (push_cur). */
+    char phys_name[16][40];
+    char phys_draft_name[40];
+    int phys_draft_valid;
     int phys_scroll;            /* preset-list rows */
     int phys_rscroll;           /* right-column scroll (px) */
     int phys_perc_size_tenths;  /* 0 = use preset size */

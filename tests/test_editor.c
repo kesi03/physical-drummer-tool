@@ -14,7 +14,9 @@
 
 #include "pd_instance.h"
 #include "pd_editor.h"
+#include "pd_editor_internal.h"
 #include "pd_patch.h"
+#include "pd_phys_presets.h"
 
 static int failures;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s (line %d)\n", msg, __LINE__); failures++; } } while (0)
@@ -137,6 +139,104 @@ int main(void)
     pd_editor_char(ed, '!');
     mouse_click(ed, 410, 348);   /* dialog Copy/confirm button */
     CHECK(name_ends_with(inst, "Copy!"), "copied preset takes the dialog name");
+
+    /* ---- Physical Designer: guessed subcategory + draft semantics ----
+       Regression: an undesigned factory snare pad (pad 2, "Snare")
+       opened the designer with item 0 ("Kick Drum") highlighted and
+       the kick preset committed to the pad. Firmware pdGuessItem
+       matches by factory pad name ("Snare" -> "Snare Drum"), and
+       opening the designer only drafts (no commit). */
+    {
+        PDPatch before, after;
+        const char *fn = pd_engine_factory_pad_name(0, 1);
+        CHECK(fn && strstr(fn, "Snare") != NULL, "Rock Kit pad 2 is the snare");
+        CHECK(strcmp(PD_DRUM_ITEMS[1].name, "Snare Drum") == 0, "drum item 1 is Snare Drum");
+
+        pd_editor_load_pad(ed, 1);
+        pd_instance_capture_patch(inst, &before);
+
+        mouse_click(ed, 169, 184);   /* DESIGNER toolbar button */
+        CHECK(ed->dialog == DLG_PHYS, "DESIGNER opens Physical Designer");
+        CHECK(ed->phys_family == 0, "snare pad guesses Drums family");
+        CHECK(ed->phys_item == 1, "snare pad guesses Snare Drum item (not Kick)");
+
+        pd_instance_capture_patch(inst, &after);
+        CHECK(memcmp(&before.slots[1], &after.slots[1], sizeof(PDStoredInstr)) == 0 &&
+              memcmp(&before.geo[1], &after.geo[1], sizeof(PDGeometry)) == 0,
+              "opening designer does not commit a preset to the pad");
+
+        mouse_click(ed, 216, 131);   /* Cymbals chip */
+        CHECK(ed->phys_family == 1, "chip switches to Cymbals");
+        pd_instance_capture_patch(inst, &after);
+        CHECK(memcmp(&before.slots[1], &after.slots[1], sizeof(PDStoredInstr)) == 0,
+              "switching category does not commit either");
+
+        mouse_click(ed, 140, 131);   /* Drums chip back */
+        CHECK(ed->phys_family == 0 && ed->phys_item == 1,
+              "switching back to Drums re-guesses Snare Drum");
+
+        mouse_click(ed, 150, 261);   /* preset list row 2: Deep Snare */
+        CHECK(ed->phys_item == 2, "list pick selects Deep Snare");
+        pd_instance_capture_patch(inst, &after);
+        CHECK(after.slots[1].kind == 16 && after.geo[1].height == 20.0f,
+              "picking a preset commits it to the pad");
+
+        mouse_click(ed, 764, 82);    /* dialog X */
+        CHECK(ed->dialog == DLG_NONE, "designer closes");
+    }
+
+    /* ---- designer value edits must not rename the pad ----
+       Regression: tweaking a value broke the exact preset match and
+       the pad flipped to a generic kind name ("Geometry drum"), and
+       the title buffer seeded with the derived name could freeze it
+       as a custom title. Tweaks keep the name; no custom title is
+       written unless the user types in the title field. */
+    {
+        PDPatch cap2;
+        PDDesignSlot fs;
+        int pad = -1, i;
+        char before[64];
+        for (i = 0; i < 16; i++)
+        {
+            memset(&fs, 0, sizeof fs);
+            if (pd_engine_factory_pad(0, i, &fs) && fs.kind && fs.kind != 16 && fs.kind != 17) { pad = i; break; }
+        }
+        CHECK(pad >= 0, "found a simple-kind factory pad");
+        pd_editor_load_pad(ed, pad);
+        snprintf(before, sizeof before, "%s", pd_editor_pad_display_name(ed, pad));
+        pd_editor_field_set(ed, DF_FREQ, ed->cur.freq + 37.0f);
+        CHECK(strcmp(pd_editor_pad_display_name(ed, pad), before) == 0,
+              "freq tweak keeps factory pad name");
+        pd_instance_capture_patch(inst, &cap2);
+        CHECK(cap2.padNames[pad][0] == 0, "freq tweak writes no custom title");
+
+        /* physical: pad 1 still carries Deep Snare from the section
+           above; geo tweaks must keep that preset name */
+        pd_editor_load_pad(ed, 1);
+        mouse_click(ed, 169, 184);   /* DESIGNER */
+        CHECK(ed->dialog == DLG_PHYS, "designer reopened");
+        CHECK(ed->pad_title_buf[0] == 0, "title buffer holds custom only (placeholder is draw-only)");
+        pd_editor_field_set(ed, DF_TENSION, 0.55f);
+        CHECK(strcmp(pd_editor_pad_display_name(ed, 1), "Deep Snare") == 0,
+              "tension tweak keeps preset name");
+        pd_editor_field_set(ed, DF_DAMP, 0.60f);
+        CHECK(strcmp(pd_editor_pad_display_name(ed, 1), "Deep Snare") == 0,
+              "damping tweak keeps preset name");
+        pd_instance_capture_patch(inst, &cap2);
+        CHECK(cap2.padNames[1][0] == 0, "geo tweaks write no custom title");
+
+        /* typing in the title field still sets the custom title */
+        mouse_click(ed, 645, 202);   /* pad title field in Physical Designer */
+        CHECK(pd_editor_has_text_focus(ed), "title field takes focus");
+        pd_editor_char(ed, 'Q');
+        pd_instance_capture_patch(inst, &cap2);
+        CHECK(strcmp(cap2.padNames[1], "Q") == 0, "typed title becomes custom pad name");
+        pd_editor_sync_params(ed);   /* (the draw loop does this every frame) */
+        CHECK(strcmp(pd_editor_pad_display_name(ed, 1), "Q") == 0, "custom title wins display");
+
+        mouse_click(ed, 764, 82);    /* dialog X */
+        CHECK(ed->dialog == DLG_NONE, "designer closes after title edit");
+    }
 
     pd_editor_destroy(ed);
     pd_instance_destroy(inst);

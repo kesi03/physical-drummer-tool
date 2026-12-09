@@ -386,13 +386,16 @@ static void draw_slider(PdFB *fb, float x, float y, float w, float h,
     }
 }
 
-static void draw_text_field(PdFB *fb, PdEditor *ed, PdRect r, const char *text, int focused, float size)
+static void draw_text_field(PdFB *fb, PdEditor *ed, PdRect r, const char *text, int focused, float size,
+                            const char *placeholder)
 {
+    const char *show = (text && text[0]) ? text : (placeholder ? placeholder : "");
     pd_fb_fill_round(fb, r, 4, C_PANEL2);
     pd_fb_border_round(fb, r, 4, focused ? 1.5f : 1.0f, focused ? C_ACCENT : C_EDGE);
     {
-        float tw = pd_text_width(text, size);
-        const char *draw_from = text;
+        float tw = pd_text_width(show, size);
+        const char *draw_from = show;
+        uint32_t color = (text && text[0]) ? C_TEXT : C_FAINT;   /* placeholder is faint */
         while (tw > r.w - 10 && draw_from[0])
         {
             const char *before = draw_from;
@@ -400,10 +403,10 @@ static void draw_text_field(PdFB *fb, PdEditor *ed, PdRect r, const char *text, 
             if (draw_from == before) break;
             tw = pd_text_width(draw_from, size);
         }
-        pd_fb_text(fb, r.x + 6, r.y + r.h * 0.5f + size * 0.36f, size, C_TEXT, draw_from);
+        pd_fb_text(fb, r.x + 6, r.y + r.h * 0.5f + size * 0.36f, size, color, draw_from);
         if (focused && (ed->tick_count / 16) % 2 == 0)
         {
-            float cx = r.x + 6 + pd_text_width(draw_from, size) + 1;
+            float cx = (text && text[0]) ? r.x + 6 + pd_text_width(draw_from, size) + 1 : r.x + 7;
             if (cx < r.x + r.w - 4)
                 pd_fb_fill(fb, (PdRect){ cx, r.y + 4, 1.5f, r.h - 8 }, C_ACCENT);
         }
@@ -561,7 +564,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
     /* ---- Name row ---- */
     pd_fb_text(&fb, 12, ED_HDR_NAME_Y + 18, 12.5f, C_DIM, "Name");
     draw_text_field(&fb, ed, (PdRect){ ED_HDR_NAME_X, ED_HDR_NAME_Y, ED_HDR_NAME_W, ED_HDR_NAME_H },
-                    ed->patch_name_buf, ed->focus == TF_PATCHNAME, 13.0f);
+                    ed->patch_name_buf, ed->focus == TF_PATCHNAME, 13.0f, NULL);
     if (pd_instance_is_dirty(ed->inst))
         pd_fb_text(&fb, ED_HDR_NAME_X + ED_HDR_NAME_W + 6, ED_HDR_NAME_Y + 18, 12.0f, C_ACCENT, "\xE2\x97\x8F");
     /* ---- Category row ---- */
@@ -904,7 +907,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         draw_button(&fb, ed, (PdRect){ dx + ED_DZ_W - 44, dy + 8, 36, 28 }, "X", 1);
         /* pad title (firmware Drum Designer shows the pad's name here too) */
         pd_fb_text(&fb, dx + 16, dy + 68, 12.0f, C_DIM, "PAD TITLE");
-        draw_text_field(&fb, ed, (PdRect){ dx + 140, dy + 50, 440, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f);
+        draw_text_field(&fb, ed, (PdRect){ dx + 140, dy + 50, 440, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f,
+                        pd_editor_pad_display_name(ed, ed->sel_pad));
         pd_fb_text(&fb, dx + 16, dy + 94, 10.5f, C_FAINT, "blank = derived name");
         /* kind dropdown */
         pd_fb_text(&fb, dx + 16, dy + 118, 12.0f, C_DIM, "INSTRUMENT");
@@ -1109,7 +1113,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
             if (fy + 28 > top && fy < bot)
             {
                 pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Pad title:");
-                draw_text_field(&fb, ed, (PdRect){ rx, fy, 250, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f);
+                draw_text_field(&fb, ed, (PdRect){ rx, fy, 250, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f,
+                                pd_editor_pad_display_name(ed, ed->sel_pad));
                 pd_fb_text(&fb, rx, fy + 42, 10.5f, C_FAINT, "");
             }
             fy += 40;
@@ -1313,11 +1318,11 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         draw_button(&fb, ed, (PdRect){ ED_FB_X + ED_FB_W - 40, ED_FB_Y + 8, 32, 28 }, "X", 1);
         pd_fb_text(&fb, list_x, ED_FB_Y + 60, 11.5f, C_DIM, "Folder");
         draw_text_field(&fb, ed, (PdRect){ list_x, ED_FB_Y + 48, list_w, 26 }, ed->fb_dir,
-                        ed->focus == TF_FBDIR, 12.0f);
+                        ed->focus == TF_FBDIR, 12.0f, NULL);
         pd_fb_text(&fb, list_x, ED_FB_Y + 94, 11.5f, C_DIM,
                    ed->fb_mode == FB_IMPORT ? "File" : "File name");
         draw_text_field(&fb, ed, (PdRect){ list_x, ED_FB_Y + 82, list_w, 26 }, ed->fb_name,
-                        ed->focus == TF_FBFNAME, 12.0f);
+                        ed->focus == TF_FBFNAME, 12.0f, NULL);
         pd_fb_fill_round(&fb, (PdRect){ list_x - 4, list_y - 4, list_w + 8, visible * 22 + 8 }, 6, C_PANEL2);
         pd_fb_border_round(&fb, (PdRect){ list_x - 4, list_y - 4, list_w + 8, visible * 22 + 8 }, 6, 1, C_EDGE);
         for (vi2 = 0; vi2 < visible; vi2++)
@@ -1351,7 +1356,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         pd_fb_text(&fb, dx + 16, dy + 28, 15.0f, C_ACCENT, "COPY PRESET");
         draw_button(&fb, ed, (PdRect){ dx + ED_CP_W - 44, dy + 8, 36, 28 }, "X", 1);
         pd_fb_text(&fb, dx + 16, dy + 70, 12.0f, C_DIM, "New name");
-        draw_text_field(&fb, ed, (PdRect){ dx + 110, dy + 52, 260, 28 }, ed->copy_name_buf, ed->focus == TF_COPYNAME, 12.0f);
+        draw_text_field(&fb, ed, (PdRect){ dx + 110, dy + 52, 260, 28 }, ed->copy_name_buf, ed->focus == TF_COPYNAME, 12.0f, NULL);
         pd_fb_text(&fb, dx + 16, dy + 110, 12.0f, C_DIM, "Category");
         {
             PdRect r = { dx + 110, dy + 92, 260, 28 };

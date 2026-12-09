@@ -104,6 +104,8 @@ void pd_editor_set_program(PdEditor *ed, int prog)
     if (prog < 0) prog = 0;
     if (prog >= pd_engine_program_count()) prog = pd_engine_program_count() - 1;
     ed->kb_pad = -1;
+    memset(ed->phys_name, 0, sizeof ed->phys_name);   /* provenance is per-program */
+    ed->phys_draft_valid = 0;
     old_prog = (int)ed->params[PD_PAR_PROGRAM];
     ed_host_set(ed, PD_PAR_PROGRAM, (float)prog);
     ed_host_set(ed, PD_PAR_DZ_PROG, (float)prog);
@@ -128,6 +130,8 @@ void pd_editor_load_pad(PdEditor *ed, int pad)
     int prog = (int)ed->params[PD_PAR_PROGRAM];
     PDDesignSlot ds;
     ed->sel_pad = pad;
+    ed->phys_draft_valid = 0;
+    ed->phys_draft_name[0] = 0;
     memset(&ds, 0, sizeof ds);
     ed->cur_designed = pd_instance_design_get_slot(ed->inst, prog, pad, &ds);
     if (ed->cur_designed)
@@ -157,6 +161,9 @@ void pd_editor_load_pad(PdEditor *ed, int pad)
 void pd_editor_push_cur(PdEditor *ed)
 {
     int prog = (int)ed->params[PD_PAR_PROGRAM];
+    /* committing a Physical Designer draft promotes its preset name */
+    if (ed->phys_draft_valid && ed->phys_draft_name[0])
+        ed_copy(ed->phys_name[ed->sel_pad], (int)sizeof ed->phys_name[ed->sel_pad], ed->phys_draft_name);
     pd_instance_design_set_slot(ed->inst, prog, ed->sel_pad, &ed->cur);
     ed->cur_designed = ed->cur.kind != 0;
     ed_host_set(ed, PD_PAR_DZ_PROG, (float)prog);
@@ -193,6 +200,33 @@ int pd_editor_pad_is_edited(PdEditor *ed, int pad)
     return ed->patch.slots[pad].kind != 0;
 }
 
+/* normalized distances for nearest-physical-preset name matching */
+static float ed_geo_dist(const PDGeometry *a, const PDGeometry *b)
+{
+    float dw = (a->width - b->width) / 30.0f;
+    float dh = (a->height - b->height) / 30.0f;
+    float dd = (a->depth - b->depth) / 30.0f;
+    float dwl = (a->wallThickness - b->wallThickness) / 8.0f;
+    float dt = a->tension - b->tension, dn = a->damping - b->damping;
+    float ds = a->strikePos - b->strikePos, dwi = a->wires - b->wires;
+    float s = dw * dw + dh * dh + dd * dd + dwl * dwl
+            + 0.09f * (dt * dt + dn * dn + ds * ds + dwi * dwi);   /* tweaks are minor */
+    if (a->shape != b->shape) s += 10.0f;
+    if (a->material != b->material) s += 10.0f;
+    return s;
+}
+
+static float ed_cym_dist(const PDCymGeometry *a, const PDCymGeometry *b)
+{
+    float dd = (a->diameter - b->diameter) / 45.0f;
+    float dt = (a->thickness - b->thickness) / 1.5f;
+    float db = a->bell - b->bell, dw = a->wash - b->wash, ds = a->strike - b->strike;
+    float s = dd * dd + dt * dt + 0.09f * (db * db + dw * dw + ds * ds);
+    if (a->profile != b->profile) s += 10.0f;
+    if (a->material != b->material) s += 10.0f;
+    return s;
+}
+
 /* name shown on the pad grid: custom title, else GM/preset match, else kind */
 const char *pd_editor_pad_display_name(PdEditor *ed, int pad)
 {
@@ -215,6 +249,10 @@ const char *pd_editor_pad_display_name(PdEditor *ed, int pad)
         want.geo = ed->patch.geo[pad];
         want.cym = ed->patch.cym[pad];
         want.ens = ed->patch.ens[pad];
+        /* Committed physical provenance (firmware physName(d.phys)):
+           designer tweaks to a kind16/17 design keep its preset name. */
+        if ((want.kind == 16 || want.kind == 17) && ed->phys_name[pad][0])
+            return ed->phys_name[pad];
         for (p = 0; p < pd_engine_program_count(); p++)
         {
             if (!pd_engine_is_pad_program(p)) continue;
@@ -243,32 +281,49 @@ const char *pd_editor_pad_display_name(PdEditor *ed, int pad)
                 return buf;
             }
         }
-        /* physical preset match (geometry/cymbal by value) */
+        /* Physical preset by nearest geometry/cymbal (firmware keeps
+           the preset name via its stored phys id, so tweaking a value
+           in the designer must not rename the pad to "Geometry drum";
+           nearest-preset is the slot-only equivalent). */
+        if (want.kind == 16)
         {
-            int i;
-            for (i = 0; i < PD_DRUM_ITEM_COUNT; i++)
+            float best = 1e30f; const char *nm = NULL; int i;
+            for (i = 0; i < PD_DRUM_ITEM_COUNT + PD_METAL_ITEM_COUNT; i++)
             {
-                const PDGeometry *g = &PD_DRUM_ITEMS[i].geo;
-                if (want.kind == 16 && want.geo.shape == g->shape && want.geo.material == g->material &&
-                    want.geo.width == g->width && want.geo.height == g->height &&
-                    want.geo.depth == g->depth && want.geo.tension == g->tension)
-                    return PD_DRUM_ITEMS[i].name;
+                const PDGeometry *g = i < PD_DRUM_ITEM_COUNT ? &PD_DRUM_ITEMS[i].geo
+                                          : &PD_METAL_ITEMS[i - PD_DRUM_ITEM_COUNT].geo;
+                float d = ed_geo_dist(&want.geo, g);
+                if (d < best) { best = d; nm = i < PD_DRUM_ITEM_COUNT ? PD_DRUM_ITEMS[i].name : PD_METAL_ITEMS[i - PD_DRUM_ITEM_COUNT].name; }
             }
-            for (i = 0; i < PD_METAL_ITEM_COUNT; i++)
+            if (nm)
             {
-                const PDGeometry *g = &PD_METAL_ITEMS[i].geo;
-                if (want.kind == 16 && want.geo.shape == g->shape && want.geo.material == g->material &&
-                    want.geo.width == g->width && want.geo.height == g->height &&
-                    want.geo.tension == g->tension)
-                    return PD_METAL_ITEMS[i].name;
+                /* freeze provenance so later tweaks cannot rename it */
+                if (!ed->phys_name[pad][0]) ed_copy(ed->phys_name[pad], (int)sizeof ed->phys_name[pad], nm);
+                return ed->phys_name[pad];
             }
+        }
+        if (want.kind == 17)
+        {
+            float best = 1e30f; const char *nm = NULL; int i;
             for (i = 0; i < PD_CYM_ITEM_COUNT; i++)
             {
-                const PDCymGeometry *c = &PD_CYM_ITEMS[i].cym;
-                if (want.kind == 17 && want.cym.profile == c->profile && want.cym.material == c->material &&
-                    want.cym.diameter == c->diameter && want.cym.thickness == c->thickness)
-                    return PD_CYM_ITEMS[i].name;
+                float d = ed_cym_dist(&want.cym, &PD_CYM_ITEMS[i].cym);
+                if (d < best) { best = d; nm = PD_CYM_ITEMS[i].name; }
             }
+            if (nm)
+            {
+                if (!ed->phys_name[pad][0]) ed_copy(ed->phys_name[pad], (int)sizeof ed->phys_name[pad], nm);
+                return ed->phys_name[pad];
+            }
+        }
+        /* Simple kinds: value tweaks (freq/p1/p2/...) on a pad of the
+           same kind keep the factory name; only a kind change renames
+           (to the kind name, until it matches a known instrument). */
+        {
+            PDDesignSlot fs;
+            memset(&fs, 0, sizeof fs);
+            if (pd_engine_factory_pad(prog, pad, &fs) && fs.kind == want.kind)
+                return pd_engine_factory_pad_name(prog, pad);
         }
         return pd_engine_kind_name(want.kind);
     }
@@ -577,6 +632,8 @@ void pd_editor_resize(PdEditor *ed, int fb_width, int fb_height)
 void pd_editor_refresh(PdEditor *ed)
 {
     if (!ed) return;
+    memset(ed->phys_name, 0, sizeof ed->phys_name);   /* patch replaced: re-derive */
+    ed->phys_draft_valid = 0;
     pd_editor_sync_params(ed);
     if (ed->focus != TF_PATCHNAME)
         ed_copy(ed->patch_name_buf, (int)sizeof ed->patch_name_buf, ed->patch.name);
@@ -604,16 +661,11 @@ static void ed_commit_text(PdEditor *ed)
         pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
     else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
     {
-        /* Firmware commit(): an explicit name wins ("" clears), and the
-           stored title is only written when the user actually edited
-           the field. The derived placeholder shown in the buffer must
-           never be committed over the stored custom title. */
-        const char *custom = ed->patch.padNames[ed->sel_pad];
-        const char *derived = pd_editor_pad_display_name(ed, ed->sel_pad);
-        if (strcmp(ed->pad_title_buf, derived) != 0 || (custom && custom[0]))
-            pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
-        else if (custom && custom[0])
-            pd_instance_set_pad_name(ed->inst, ed->sel_pad, custom);
+        /* Firmware commit(): the field holds only the custom title
+           (derived name is a draw placeholder, never in the buffer),
+           so write it verbatim — "" clears. Designer value edits never
+           pass through here and never touch the pad name. */
+        pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
     }
     /* TF_COPYNAME is committed by the copy dialog's button handler */
 }
@@ -860,6 +912,8 @@ static void ed_set_kind(PdEditor *ed, int kind)
         memset(&fs, 0, sizeof fs);
         if (pd_engine_factory_pad(prog, ed->sel_pad, &fs)) ed->cur = fs;
         ed->cur.kind = 0;
+        ed->phys_name[ed->sel_pad][0] = 0;   /* back to factory sound */
+        ed->phys_draft_valid = 0;
     }
     else
     {
@@ -1173,17 +1227,66 @@ static int ed_guess_family(const PDDesignSlot *d)
     return 0;
 }
 
-/* Guess which preset in a family best matches the current design
-   (firmware pdGuessItem: by pad name, then first). */
+static const char *ed_phys_item_name(int fam, int idx)
+{
+    switch (fam)
+    {
+    case 0: return (idx >= 0 && idx < PD_DRUM_ITEM_COUNT) ? PD_DRUM_ITEMS[idx].name : "";
+    case 2: return (idx >= 0 && idx < PD_METAL_ITEM_COUNT) ? PD_METAL_ITEMS[idx].name : "";
+    case 1: return (idx >= 0 && idx < PD_CYM_ITEM_COUNT) ? PD_CYM_ITEMS[idx].name : "";
+    default: return (idx >= 0 && idx < PD_PERC_ITEM_COUNT) ? PD_PERC_ITEMS[idx].name : "";
+    }
+}
+
+/* firmware pdNorm(): lowercase alphanumerics only */
+static void ed_name_norm(char *dst, int max, const char *s)
+{
+    int n = 0;
+    if (!s) s = "";
+    for (; *s && n < max - 1; s++)
+    {
+        unsigned char c = (unsigned char)*s;
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) dst[n++] = (char)c;
+        else if (c >= 'A' && c <= 'Z') dst[n++] = (char)(c - 'A' + 'a');
+    }
+    dst[n] = 0;
+}
+
+/* First item whose normalized name matches `name` (exact when partial=0,
+   substring either way when partial=1, like firmware pdGuessItem). */
+static int ed_name_guess_item(int fam, int count, const char *name, int partial)
+{
+    char nn[80];
+    int i;
+    ed_name_norm(nn, (int)sizeof nn, name);
+    if (!nn[0]) return -1;
+    for (i = 0; i < count; i++)
+    {
+        char in[80];
+        ed_name_norm(in, (int)sizeof in, ed_phys_item_name(fam, i));
+        if (partial ? (strstr(in, nn) || strstr(nn, in)) : (strcmp(in, nn) == 0)) return i;
+    }
+    return -1;
+}
+
+/* Guess which preset in a family best matches the current design.
+   Firmware pdGuessItem: stored-phys id, then factory pad name (exact,
+   then partial), then first item. Our slots store no phys id, so an
+   exact geometry/cymbal match stands in for it (designed presets),
+   and the pad's display name is tried too so an instrument chosen
+   from the Available list (GM/factory) still guesses its preset. */
 static int ed_guess_item(PdEditor *ed, int fam)
 {
-    const char *nm = pd_engine_factory_pad_name((int)ed->params[PD_PAR_PROGRAM], ed->sel_pad);
     int count = fam == 0 ? PD_DRUM_ITEM_COUNT : fam == 2 ? PD_METAL_ITEM_COUNT :
                 fam == 1 ? PD_CYM_ITEM_COUNT : PD_PERC_ITEM_COUNT;
-    int i;
-    if (nm && nm[0] && ed->cur_designed)
+    int i, hit;
+    const char *fn = pd_engine_factory_pad_name((int)ed->params[PD_PAR_PROGRAM], ed->sel_pad);
+    char disp[64];
+    ed_copy(disp, (int)sizeof disp, pd_editor_pad_display_name(ed, ed->sel_pad));
+
+    if (ed->cur_designed)
     {
-        /* exact geometry/cymbal match first */
+        /* exact geometry/cymbal match (a designed physical preset) */
         for (i = 0; i < count; i++)
         {
             if (fam == 0 && ed->cur.kind == 16 &&
@@ -1194,6 +1297,11 @@ static int ed_guess_item(PdEditor *ed, int fam)
                 memcmp(&ed->cur.cym, &PD_CYM_ITEMS[i].cym, sizeof(PDCymGeometry)) == 0) return i;
         }
     }
+    /* firmware: by factory pad name, exact then partial */
+    if ((hit = ed_name_guess_item(fam, count, fn, 0)) >= 0) return hit;
+    if ((hit = ed_name_guess_item(fam, count, disp, 0)) >= 0) return hit;
+    if ((hit = ed_name_guess_item(fam, count, fn, 1)) >= 0) return hit;
+    if ((hit = ed_name_guess_item(fam, count, disp, 1)) >= 0) return hit;
     return 0;
 }
 
@@ -1206,24 +1314,15 @@ static void ed_open_dialog(PdEditor *ed, int dlg)
        renderDesigner() reads current(sel) fresh on open). */
     pd_editor_sync_params(ed);
     pd_editor_load_pad(ed, ed->sel_pad);
-    /* Pad title field: show the stored custom title, or the derived
-       instrument name when none is stored (firmware sets the input
-       value to the custom title and the derived name as placeholder;
-       we show the derived name so the field is never blank). */
+    /* Pad title field (firmware): the buffer holds ONLY the stored
+       custom title (load_pad copied it); the derived name is shown as
+       a faint placeholder by the draw code. Seeding the buffer with
+       the derived name made later blur-commits freeze it as a custom
+       title, and designer value tweaks then appeared to rename pads. */
     if (ed->focus != TF_PADTITLE)
     {
-        const char *custom = ed->patch.padNames[ed->sel_pad];
-        if (custom && custom[0])
-        {
-            ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, custom);
-            ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, custom);
-        }
-        else
-        {
-            const char *derived = pd_editor_pad_display_name(ed, ed->sel_pad);
-            ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, derived);
-            ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, derived);
-        }
+        ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, ed->patch.padNames[ed->sel_pad]);
+        ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, ed->patch.padNames[ed->sel_pad]);
     }
     ed->dialog = dlg;
     ed->dd_open = DD_NONE;
@@ -1240,16 +1339,7 @@ static void ed_open_dialog(PdEditor *ed, int dlg)
         ed->phys_rscroll = 0;
         if (fam == 3) ed_phys_perc_seed(ed);
         ed_phys_sync_design(ed);
-        /* sync may have applied a preset (kind changed); reload title */
         pd_editor_sync_params(ed);
-        {
-            const char *custom = ed->patch.padNames[ed->sel_pad];
-            if (custom && custom[0] && ed->focus != TF_PADTITLE)
-            {
-                ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, custom);
-                ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, custom);
-            }
-        }
     }
 }
 
@@ -1257,6 +1347,8 @@ static void ed_close_dialog(PdEditor *ed)
 {
     ed->dialog = DLG_NONE;
     ed->dd_open = DD_NONE;
+    ed->phys_draft_valid = 0;
+    ed->phys_draft_name[0] = 0;
     ed_blur(ed);
     pd_editor_load_pad(ed, ed->sel_pad);
 }
@@ -1284,8 +1376,11 @@ static void ed_phys_recompute_perc(PdEditor *ed)
     pd_editor_push_cur(ed);
 }
 
-/* physical designer: apply a browser preset to the selected pad */
-static void ed_phys_apply_item(PdEditor *ed)
+/* physical designer: load a browser preset into the working design.
+   commit=1 writes it to the pad now (pick/reset); commit=0 only drafts
+   it into ed->cur, like firmware pdDesign() — merely opening the
+   designer or switching category must not change the pad's sound. */
+static void ed_phys_apply_item_ex(PdEditor *ed, int commit)
 {
     int fam = ed->phys_family;
     int idx = ed->phys_item;
@@ -1326,10 +1421,24 @@ static void ed_phys_apply_item(PdEditor *ed)
         if (!ed->cur_designed) s.pan = PD_PERC_ITEMS[idx].pan;
     }
     ed->cur = s;
-    pd_editor_push_cur(ed);
+    /* remember the preset this design came from (firmware d.phys.id):
+       draft now, committed provenance when the design is pushed */
+    ed_copy(ed->phys_draft_name, (int)sizeof ed->phys_draft_name, ed_phys_item_name(fam, idx));
+    ed->phys_draft_valid = 1;
+    if (commit)
+    {
+        ed_copy(ed->phys_name[ed->sel_pad], (int)sizeof ed->phys_name[ed->sel_pad], ed->phys_draft_name);
+        pd_editor_push_cur(ed);
+    }
 }
 
-/* physical designer: (re)derive the pad design from the current preset */
+static void ed_phys_apply_item(PdEditor *ed)
+{
+    ed_phys_apply_item_ex(ed, 1);
+}
+
+/* physical designer: (re)derive the pad design from the current preset.
+   Drafts only (no commit) — see ed_phys_apply_item_ex. */
 static void ed_phys_sync_design(PdEditor *ed)
 {
     /* keep the edited geometry/cymbal when it already matches the family */
@@ -1338,7 +1447,7 @@ static void ed_phys_sync_design(PdEditor *ed)
     if (fam == 1 && k == 17) return;
     if ((fam == 0 || fam == 2) && k == 16) return;
     if (fam == 3 && ed->cur_designed) return;
-    ed_phys_apply_item(ed);
+    ed_phys_apply_item_ex(ed, 0);
 }
 
 static int ed_dd_items(PdEditor *ed, const char **labels, float *values)
@@ -1778,8 +1887,11 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
                 {
                     if (ci == 4) { ed_close_dialog(ed); ed_open_dialog(ed, DLG_DRUM); return; }
                     ed->phys_family = ci;
-                    ed->phys_item = 0;
+                    /* firmware pdCategory(): guess the item in the new
+                       family (by pad name), don't just take the first */
+                    ed->phys_item = ed_guess_item(ed, ci);
                     ed->phys_scroll = 0;
+                    if (ci == 3) ed_phys_perc_seed(ed);
                     ed_phys_sync_design(ed);
                     return;
                 }
@@ -1881,7 +1993,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         }
         /* actions */
         if (ed_in_rect(lx, ly, dx + 16, dy + ED_PD_H - 48, 110, 32))
-        { ed_phys_sync_design(ed); ed_audition(ed, ed->sel_pad, 1); ed->pressed_pad = ed->sel_pad; return; }
+        { ed_phys_sync_design(ed); pd_editor_push_cur(ed); ed_audition(ed, ed->sel_pad, 1); ed->pressed_pad = ed->sel_pad; return; }
         if (ed_in_rect(lx, ly, dx + 132, dy + ED_PD_H - 48, 150, 32))
         { ed_phys_apply_item(ed); ed->status_ticks = 120; ed_copy(ed->status, sizeof ed->status, "Reset to preset defaults"); return; }
         if (ed_in_rect(lx, ly, dx + 288, dy + ED_PD_H - 48, 150, 32)) { ed_set_kind(ed, 0); return; }
