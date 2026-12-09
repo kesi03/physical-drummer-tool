@@ -281,6 +281,17 @@ static void pd_stop_timer(PdGuiMac *gui)
 
 /* ---- cplug GUI entry points ----------------------------------------------------- */
 
+static void pd_mac_grab_keyboard(void *gui_, int grab)
+{
+    PdGuiMac *gui = (PdGuiMac *)gui_;
+    id win;
+    if (!gui || !gui->view) return;
+    if (!grab) return;   /* host resigns first-responder on its own */
+    win = ((id (*)(id, SEL))objc_msgSend)(gui->view, sel_registerName("window"));
+    if (win)
+        ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("makeFirstResponder:"), gui->view);
+}
+
 void *cplug_createGUI(void *userPlugin)
 {
     PdGuiMac *gui = (PdGuiMac *)calloc(1, sizeof *gui);
@@ -288,6 +299,7 @@ void *cplug_createGUI(void *userPlugin)
     CGRect frame;
     if (!gui) return NULL;
     pd_gui_common_init(&gui->common, (PdPlugin *)userPlugin);
+    pd_plugin_set_gui((PdPlugin *)userPlugin, gui, pd_mac_grab_keyboard);
     if (!gui->common.ed) { free(gui); return NULL; }
     cls = pd_view_class();
     if (!cls) { pd_gui_common_destroy(&gui->common); free(gui); return NULL; }

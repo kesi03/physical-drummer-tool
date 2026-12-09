@@ -79,19 +79,36 @@ void pd_editor_sync_params(PdEditor *ed)
 
 /* ---- parameters / program ---------------------------------------------------- */
 
+/* Grab/release OS keyboard focus via the backend (no-op if unset). */
+static void ed_grab_kbd(PdEditor *ed, int grab)
+{
+    if (ed->host.grab_keyboard) ed->host.grab_keyboard(ed->host.ud, grab);
+}
+
+/* Set the text-focus field and grab/release keyboard focus to match. */
+static void ed_set_focus(PdEditor *ed, int focus)
+{
+    int was = ed->focus;
+    ed->focus = focus;
+    if (focus != TF_NONE && was == TF_NONE) ed_grab_kbd(ed, 1);
+    else if (focus == TF_NONE && was != TF_NONE) ed_grab_kbd(ed, 0);
+}
+
 void pd_editor_set_program(PdEditor *ed, int prog)
 {
+    int old_prog;
     if (prog < 0) prog = 0;
     if (prog >= pd_engine_program_count()) prog = pd_engine_program_count() - 1;
     ed->kb_pad = -1;
+    old_prog = (int)ed->params[PD_PAR_PROGRAM];
     ed_host_set(ed, PD_PAR_PROGRAM, (float)prog);
     ed_host_set(ed, PD_PAR_DZ_PROG, (float)prog);
     pd_editor_sync_params(ed);
-    /* Firmware setProgram(): the name field adopts the new programme's
-       factory name (a dirty/user name is kept only when the programme
-       does not change). Mirror that so the field is never stuck on the
-       previous programme's name. */
-    if (!pd_instance_is_dirty(ed->inst) || ed->patch.program != prog)
+    /* Firmware setProgram(): switching programme adopts the new
+       programme's factory name in the field (and clears any pending
+       edit buffer), so the field never sticks on the previous name.
+       (Check old_prog BEFORE sync overwrites patch.program.) */
+    if (ed->focus != TF_PATCHNAME || old_prog != prog)
     {
         ed_copy(ed->patch_name_buf, (int)sizeof ed->patch_name_buf, pd_engine_program_name(prog));
         pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
@@ -600,7 +617,7 @@ static void ed_commit_text(PdEditor *ed)
 static void ed_blur(PdEditor *ed)
 {
     ed_commit_text(ed);
-    ed->focus = TF_NONE;
+    ed_set_focus(ed, TF_NONE);
     pd_editor_sync_params(ed);
     ed_copy(ed->pad_name_buf, (int)sizeof ed->pad_name_buf, ed->patch.padNames[ed->sel_pad]);
     ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, ed->patch.padNames[ed->sel_pad]);
@@ -742,11 +759,11 @@ static void ed_fb_open(PdEditor *ed, int mode)
         }
         clean[i] = 0;
         snprintf(ed->fb_name, sizeof ed->fb_name, "%s.pd", clean[0] ? clean : "Patch");
-        ed->focus = TF_FBFNAME;
+        ed_set_focus(ed, TF_FBFNAME);
     }
     else
     {
-        ed->focus = TF_NONE;
+        ed_set_focus(ed, TF_NONE);
     }
     ed_fb_rebuild(ed);
 }
@@ -754,7 +771,7 @@ static void ed_fb_open(PdEditor *ed, int mode)
 static void ed_fb_close(PdEditor *ed)
 {
     ed->fb_mode = FB_NONE;
-    if (ed->focus == TF_FBDIR || ed->focus == TF_FBFNAME) ed->focus = TF_NONE;
+    if (ed->focus == TF_FBDIR || ed->focus == TF_FBFNAME) ed_set_focus(ed, TF_NONE);
 }
 
 static void ed_fb_confirm(PdEditor *ed)
@@ -767,7 +784,7 @@ static void ed_fb_confirm(PdEditor *ed)
         if (pd_patch_read_file(path, &p) == 0)
         {
             pd_instance_apply_patch(ed->inst, &p);
-            ed->focus = TF_NONE;
+            ed_set_focus(ed, TF_NONE);
             pd_editor_refresh(ed);
             pd_editor_load_pad(ed, ed->sel_pad);
             {
@@ -1608,8 +1625,8 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             }
             return;
         }
-        if (ed_in_rect(lx, ly, list_x, ED_FB_Y + 48, list_w, 26)) { ed->focus = TF_FBDIR; return; }
-        if (ed_in_rect(lx, ly, list_x, ED_FB_Y + 82, list_w, 26)) { ed->focus = TF_FBFNAME; return; }
+        if (ed_in_rect(lx, ly, list_x, ED_FB_Y + 48, list_w, 26)) { ed_set_focus(ed, TF_FBDIR); return; }
+        if (ed_in_rect(lx, ly, list_x, ED_FB_Y + 82, list_w, 26)) { ed_set_focus(ed, TF_FBFNAME); return; }
         if (ed_in_rect(lx, ly, ED_FB_X + ED_FB_W - 220, ED_FB_Y + ED_FB_H - 48, 100, 34)) { ed_fb_confirm(ed); return; }
         if (ed_in_rect(lx, ly, ED_FB_X + ED_FB_W - 110, ED_FB_Y + ED_FB_H - 48, 94, 34)) { ed_fb_close(ed); return; }
         return;
@@ -1654,9 +1671,9 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
     if (ed->dialog == DLG_COPY)
     {
         float dx = ED_CP_X, dy = ED_CP_Y;
-        if (!ed_in_rect(lx, ly, dx, dy, ED_CP_W, ED_CP_H)) { ed->dialog = DLG_NONE; ed->focus = TF_NONE; return; }
-        if (ed_in_rect(lx, ly, dx + ED_CP_W - 44, dy + 8, 36, 28)) { ed->dialog = DLG_NONE; ed->focus = TF_NONE; return; }
-        if (ed_in_rect(lx, ly, dx + 110, dy + 52, 260, 28)) { ed->focus = TF_COPYNAME; return; }
+        if (!ed_in_rect(lx, ly, dx, dy, ED_CP_W, ED_CP_H)) { ed->dialog = DLG_NONE; ed_set_focus(ed, TF_NONE); return; }
+        if (ed_in_rect(lx, ly, dx + ED_CP_W - 44, dy + 8, 36, 28)) { ed->dialog = DLG_NONE; ed_set_focus(ed, TF_NONE); return; }
+        if (ed_in_rect(lx, ly, dx + 110, dy + 52, 260, 28)) { ed_set_focus(ed, TF_COPYNAME); return; }
         if (ed_in_rect(lx, ly, dx + 110, dy + 92, 260, 28)) { ed->dd_open = DD_COPYCAT; ed->dd_scroll = 0; return; }
         if (ed_in_rect(lx, ly, dx + 110, dy + 132, 120, 32))
         {
@@ -1665,10 +1682,10 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             ed_copy(ed->patch_name_buf, (int)sizeof ed->patch_name_buf, ed->patch.name);
             pd_editor_set_status(ed, "Preset copied");
             ed->dialog = DLG_NONE;
-            ed->focus = TF_NONE;
+            ed_set_focus(ed, TF_NONE);
             return;
         }
-        if (ed_in_rect(lx, ly, dx + 240, dy + 132, 120, 32)) { ed->dialog = DLG_NONE; ed->focus = TF_NONE; return; }
+        if (ed_in_rect(lx, ly, dx + 240, dy + 132, 120, 32)) { ed->dialog = DLG_NONE; ed_set_focus(ed, TF_NONE); return; }
         return;
     }
 
@@ -1681,7 +1698,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         /* close */
         if (ed_in_rect(lx, ly, dx + ED_DZ_W - 44, dy + 8, 36, 28)) { ed_close_dialog(ed); return; }
         /* pad title */
-        if (ed_in_rect(lx, ly, dx + 140, dy + 50, 440, 28)) { ed->focus = TF_PADTITLE; return; }
+        if (ed_in_rect(lx, ly, dx + 140, dy + 50, 440, 28)) { ed_set_focus(ed, TF_PADTITLE); return; }
         /* kind dropdown */
         if (ed_in_rect(lx, ly, dx + 140, dy + 100, 440, 30)) { ed->dd_open = DD_KIND; ed->dd_scroll = 0; return; }
         /* fields */
@@ -1788,7 +1805,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             int fam = ed->phys_family;
             float top = dy + 128, bot = dy + ED_PD_H - 56;
             /* pad title field */
-            if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->focus = TF_PADTITLE; return; }
+            if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed_set_focus(ed, TF_PADTITLE); return; }
             fy += 40;
             if (fam == 0 || fam == 2)
             {
@@ -1871,7 +1888,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
 
     /* text fields / header dropdowns */
     if (ed_in_rect(lx, ly, ED_HDR_NAME_X, ED_HDR_NAME_Y, ED_HDR_NAME_W, ED_HDR_NAME_H))
-    { ed_commit_text(ed); ed->focus = TF_PATCHNAME; return; }
+    { ed_commit_text(ed); ed_set_focus(ed, TF_PATCHNAME); return; }
     if (ed_in_rect(lx, ly, ED_PROG_X, ED_PROG_Y, ED_PROG_W, ED_PROG_H)) { ed->dd_open = DD_PROGRAM; ed->dd_scroll = 0; return; }
     if (ed_in_rect(lx, ly, ED_CAT_X, ED_CAT_Y, ED_CAT_W, ED_CAT_H)) { ed->dd_open = DD_CATEGORY; ed->dd_scroll = 0; return; }
     if (ed->focus != TF_NONE) ed_blur(ed);
@@ -1886,7 +1903,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         ed->copy_category = ed->patch.category;
         ed->dialog = DLG_COPY;
         ed->dd_open = DD_NONE;
-        ed->focus = TF_NONE;
+        ed_set_focus(ed, TF_NONE);
         return;
     }
     if (ed_in_rect(lx, ly, ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_IMPORT); return; }
@@ -2162,7 +2179,7 @@ void pd_editor_key(PdEditor *ed, int code, int down)
                 ed_copy(ed->pad_title_buf, (int)sizeof ed->pad_title_buf, ed->patch.padNames[ed->sel_pad]);
             }
             if (ed->fb_mode != FB_NONE) ed_fb_close(ed);
-            ed->focus = TF_NONE;
+            ed_set_focus(ed, TF_NONE);
             return;
         }
         if (code == 13 || code == 10)
@@ -2184,6 +2201,11 @@ void pd_editor_key(PdEditor *ed, int code, int down)
                 int n = ed_len(buf);
                 if (n > 0) buf[n - 1] = 0;
                 if (ed->focus == TF_FBDIR) ed_fb_rebuild(ed);
+                /* live-commit deletions too */
+                if (ed->focus == TF_PATCHNAME)
+                    pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
+                else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
+                    pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
             }
             return;
         }

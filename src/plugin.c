@@ -21,6 +21,8 @@ struct PdPlugin
     CplugHostContext *host;
     PdInstance *inst;
     double sample_rate;
+    void *gui;                      /* backend GUI handle */
+    PdGrabKeyboardFn grab_fn;       /* backend keyboard-focus grabber */
 };
 
 /* ---- lifecycle ----------------------------------------------------------- */
@@ -359,12 +361,34 @@ static void pd_gui_all_notes_off(void *ud)
     if (p) pd_instance_all_notes_off(p->inst);
 }
 
+typedef void (*PdGrabKeyboardFn)(void *gui, int grab);
+static void pd_gui_grab_keyboard(void *ud, int grab)
+{
+    PdPlugin *p = (PdPlugin *)ud;
+    if (!p || !p->gui || !p->grab_fn) return;
+    p->grab_fn(p->gui, grab);
+}
+
+void pd_plugin_set_gui(PdPlugin *plugin, void *gui, PdGrabKeyboardFn grab_fn)
+{
+    if (!plugin) return;
+    plugin->gui = gui;
+    plugin->grab_fn = grab_fn;
+}
+
+void *pd_plugin_get_gui(PdPlugin *plugin)
+{
+    return plugin ? plugin->gui : NULL;
+}
+
 PdEditorHost pd_plugin_editor_host(PdPlugin *plugin)
 {
     PdEditorHost h;
+    memset(&h, 0, sizeof h);
     h.set_param = pd_gui_set_param;
     h.push_note = pd_gui_push_note;
     h.all_notes_off = pd_gui_all_notes_off;
+    h.grab_keyboard = pd_gui_grab_keyboard;
     h.ud = plugin;
     return h;
 }

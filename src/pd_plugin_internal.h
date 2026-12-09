@@ -12,5 +12,10 @@ typedef struct PdPlugin PdPlugin;
 
 PdInstance *pd_plugin_instance(PdPlugin *plugin);
 PdEditorHost pd_plugin_editor_host(PdPlugin *plugin);
+/* Backends register their GUI handle + grab function here so the
+   editor's grab_keyboard callback can reach the window. */
+typedef void (*PdGrabKeyboardFn)(void *gui, int grab);
+void pd_plugin_set_gui(PdPlugin *plugin, void *gui, PdGrabKeyboardFn grab_fn);
+void *pd_plugin_get_gui(PdPlugin *plugin);
 
 #endif

@@ -139,6 +139,14 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+static void pd_win_grab_keyboard(void *gui_, int grab)
+{
+    PdGuiWin *gui = (PdGuiWin *)gui_;
+    if (!gui || !gui->hwnd) return;
+    if (grab) SetFocus(gui->hwnd);
+    /* releasing focus is handled by the host moving focus elsewhere */
+}
+
 void *cplug_createGUI(void *userPlugin)
 {
     PdGuiWin *gui = (PdGuiWin *)calloc(1, sizeof *gui);
@@ -146,6 +154,7 @@ void *cplug_createGUI(void *userPlugin)
     long n;
     if (!gui) return NULL;
     pd_gui_common_init(&gui->common, (PdPlugin *)userPlugin);
+    pd_plugin_set_gui((PdPlugin *)userPlugin, gui, pd_win_grab_keyboard);
     if (!gui->common.ed) { free(gui); return NULL; }
 
     n = InterlockedIncrement(&pd_win_class_counter);

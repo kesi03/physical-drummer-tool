@@ -25,6 +25,11 @@ typedef struct PdEditorHost
     void (*push_note)(void *ud, int note, int velocity);
     /* Panic: stop everything (may be NULL). */
     void (*all_notes_off)(void *ud);
+    /* Grab/release OS keyboard focus (may be NULL). Called when a text
+       field gains focus (grab=1) and on blur (grab=0) so keystrokes
+       reach the editor in hosts that only deliver keys to the focused
+       child window (CPLUG's VST3 view drops onKeyDown/onKeyUp). */
+    void (*grab_keyboard)(void *ud, int grab);
     void *ud;
 } PdEditorHost;
 

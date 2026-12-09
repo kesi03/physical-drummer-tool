@@ -204,12 +204,21 @@ static void *pd_linux_events(void *arg)
     return NULL;
 }
 
+static void pd_linux_grab_keyboard(void *gui_, int grab)
+{
+    PdGuiLinux *gui = (PdGuiLinux *)gui_;
+    if (!gui || !gui->dpy || !gui->has_window) return;
+    if (grab) XSetInputFocus(gui->dpy, gui->win, RevertToParent, CurrentTime);
+    (void)grab;
+}
+
 void *cplug_createGUI(void *userPlugin)
 {
     PdGuiLinux *gui = (PdGuiLinux *)calloc(1, sizeof *gui);
     if (!gui) return NULL;
     pthread_mutex_init(&gui->lock, NULL);
     pd_gui_common_init(&gui->common, (PdPlugin *)userPlugin);
+    pd_plugin_set_gui((PdPlugin *)userPlugin, gui, pd_linux_grab_keyboard);
     if (!gui->common.ed) { pthread_mutex_destroy(&gui->lock); free(gui); return NULL; }
     XInitThreads();
     gui->dpy = XOpenDisplay(NULL);
