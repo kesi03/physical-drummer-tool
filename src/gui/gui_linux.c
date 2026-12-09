@@ -204,6 +204,46 @@ static void *pd_linux_events(void *arg)
     return NULL;
 }
 
+/* VST3 host-routed keys (Steinberg VirtualKeyCodes, see gui_win.c). */
+bool cplug_guiKey(void *userGUI, uint16_t key_char, int32_t key_code, int32_t modifiers, bool down)
+{
+    PdGuiLinux *gui = (PdGuiLinux *)userGUI;
+    int code = -1, is_char = 0;
+    unsigned int c = 0;
+    (void)modifiers;
+    if (!gui || !gui->common.ed) return false;
+    if (key_char >= 32 && key_char < 127) { c = key_char; is_char = 1; code = (int)c; }
+    else if (key_code >= 128) { c = (unsigned int)(key_code - 128 + '0'); is_char = 1; code = (int)c; }
+    else
+    {
+        switch (key_code)
+        {
+        case 1: code = 8; break;
+        case 2: code = 9; break;
+        case 4: case 19: code = 13; break;
+        case 6: code = 27; break;
+        case 7: code = 32; break;
+        case 8: code = PD_KEY_PAGEDOWN; break;
+        case 9: code = PD_KEY_END; break;
+        case 10: code = PD_KEY_HOME; break;
+        case 11: code = PD_KEY_LEFT; break;
+        case 12: code = PD_KEY_UP; break;
+        case 13: code = PD_KEY_RIGHT; break;
+        case 14: code = PD_KEY_DOWN; break;
+        case 15: code = PD_KEY_PAGEUP; break;
+        case 16: code = PD_KEY_PAGEDOWN; break;
+        case 22: code = PD_KEY_DELETE; break;
+        default: break;
+        }
+    }
+    if (code < 0) return false;
+    pthread_mutex_lock(&gui->lock);
+    pd_editor_key(gui->common.ed, code, down);
+    if (down && is_char) pd_editor_char(gui->common.ed, (int)c);
+    pthread_mutex_unlock(&gui->lock);
+    return true;
+}
+
 static void pd_linux_grab_keyboard(void *gui_, int grab)
 {
     PdGuiLinux *gui = (PdGuiLinux *)gui_;

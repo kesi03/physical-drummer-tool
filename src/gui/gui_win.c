@@ -231,6 +231,48 @@ void cplug_setVisible(void *userGUI, bool visible)
     if (visible) InvalidateRect(gui->hwnd, NULL, FALSE);
 }
 
+/* Steinberg VirtualKeyCodes (pluginterfaces/base/keycodes.h):
+   KEY_BACK=1 TAB=2 CLEAR=3 RETURN=4 PAUSE=5 ESCAPE=6 SPACE=7 NEXT=8
+   END=9 HOME=10 LEFT=11 UP=12 RIGHT=13 DOWN=14 PAGEUP=15 PAGEDOWN=16
+   ENTER=19 INSERT=21 DELETE=22; ASCII letters/digits = char+128. */
+bool cplug_guiKey(void *userGUI, uint16_t key_char, int32_t key_code, int32_t modifiers, bool down)
+{
+    PdGuiWin *gui = (PdGuiWin *)userGUI;
+    int code = -1;
+    int is_char = 0;
+    (void)modifiers;
+    if (!gui || !gui->common.ed) return false;
+    if (key_char >= 32 && key_char < 127) { is_char = 1; code = (int)key_char; }
+    else if (key_code >= 128) { code = key_code - 128 + '0'; is_char = code >= '0' && code <= '9' || code >= 'A' && code <= 'Z'; }
+    else
+    {
+        switch (key_code)
+        {
+        case 1: code = 8; break;
+        case 2: code = 9; break;
+        case 4: case 19: code = 13; break;
+        case 6: code = 27; break;
+        case 7: code = 32; break;
+        case 8: code = PD_KEY_PAGEDOWN; break;
+        case 9: code = PD_KEY_END; break;
+        case 10: code = PD_KEY_HOME; break;
+        case 11: code = PD_KEY_LEFT; break;
+        case 12: code = PD_KEY_UP; break;
+        case 13: code = PD_KEY_RIGHT; break;
+        case 14: code = PD_KEY_DOWN; break;
+        case 15: code = PD_KEY_PAGEUP; break;
+        case 16: code = PD_KEY_PAGEDOWN; break;
+        case 22: code = PD_KEY_DELETE; break;
+        default: break;
+        }
+    }
+    if (code < 0) return false;
+    if (down && is_char) pd_editor_char(gui->common.ed, code);
+    pd_editor_key(gui->common.ed, code, down);
+    if (gui->hwnd) InvalidateRect(gui->hwnd, NULL, FALSE);
+    return true;
+}
+
 void cplug_setScaleFactor(void *userGUI, float scale)
 {
     PdGuiWin *gui = (PdGuiWin *)userGUI;

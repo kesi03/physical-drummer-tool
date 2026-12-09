@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
-project(PhysicalDrummer VERSION 1.0.1 LANGUAGES C)
+project(PhysicalDrummer VERSION 1.0.2 LANGUAGES C)
+
+# Single source of truth for the release version: generated header,
+# fed into the plugin descriptor, bundle metadata and packaging.
+configure_file(src/pd_version.h.in "${CMAKE_BINARY_DIR}/pd_version.h" @ONLY)
+add_compile_definitions(PD_VERSION_STR="${PROJECT_VERSION}")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -80,6 +85,7 @@ if(PD_BUILD_PLUGIN)
     third_party/cplug/cplug_vst3.c)
   target_include_directories(physical_drummer_plugin PRIVATE
     src
+    "${CMAKE_BINARY_DIR}"
     third_party/cplug)
   target_link_libraries(physical_drummer_plugin PRIVATE pd_core)
   set_target_properties(physical_drummer_plugin PROPERTIES
@@ -98,6 +104,8 @@ if(PD_BUILD_PLUGIN)
 
   configure_file(packaging/moduleinfo.json.in
     "${CMAKE_BINARY_DIR}/moduleinfo.json" @ONLY)
+  configure_file(packaging/macos/Info.plist.in
+    "${CMAKE_BINARY_DIR}/Info.plist" @ONLY)
 
   if(WIN32)
     target_link_libraries(physical_drummer_plugin PRIVATE user32 gdi32)
@@ -128,7 +136,7 @@ if(PD_BUILD_PLUGIN)
               "${PD_DIST_DIR}/Physical Drummer.clap/Contents/Resources"
       COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:physical_drummer_plugin>"
               "${PD_DIST_DIR}/Physical Drummer.clap/Contents/MacOS/Physical Drummer"
-      COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist"
+      COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/Info.plist"
               "${PD_DIST_DIR}/Physical Drummer.clap/Contents/Info.plist"
       COMMAND ${CMAKE_COMMAND} -E echo "BNDL????" > "${PD_DIST_DIR}/Physical Drummer.clap/Contents/PkgInfo"
       COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/moduleinfo.json"

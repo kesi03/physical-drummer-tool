@@ -14,7 +14,13 @@
 #define CPLUG_COMPANY_EMAIL  ""
 #define CPLUG_PLUGIN_NAME    "Physical Drummer"
 #define CPLUG_PLUGIN_URI     "urn:org.fmvibe:physical-drummer"
+/* Version comes from the CMake project version (pd_version.h). */
+#if __has_include("pd_version.h")
+#include "pd_version.h"
+#define CPLUG_PLUGIN_VERSION PD_VERSION
+#else
 #define CPLUG_PLUGIN_VERSION "1.0.1"
+#endif
 
 #define CPLUG_VST3_CATEGORIES "Instrument|Drum"
 

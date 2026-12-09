@@ -1,8 +1,9 @@
 ; Physical Drummer installer (Inno Setup)
-; Build: ISCC.exe /DMyAppVersion=1.0.0 /DStageDir=<build\dist> /DRepoDir=<repo> packaging\windows\physical-drummer.iss
+; Build: ISCC.exe /DMyAppVersion=<version> /DStageDir=<build\dist> /DRepoDir=<repo> packaging\windows\physical-drummer.iss
+; (scripts/package.ps1 passes the CMake project version automatically.)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "dev"
 #endif
 #ifndef StageDir
   #define StageDir "build\dist"

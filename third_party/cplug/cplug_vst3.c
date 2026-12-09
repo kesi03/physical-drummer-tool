@@ -774,6 +774,9 @@ static Steinberg_tresult SMTG_STDMETHODCALLTYPE
 VST3View_onKeyDown(void* const self, const char16_t key_char, const int16_t key_code, const int16_t modifiers)
 {
     cplug_log("VST3View_onKeyDown => %p %hu %hu %hu", self, key_char, key_code, modifiers);
+    VST3View* const view = (VST3View*)self;
+    if (view->userGUI && cplug_guiKey(view->userGUI, key_char, key_code, modifiers, true))
+        return Steinberg_kResultTrue;
     return Steinberg_kResultFalse;
 }
 
@@ -781,6 +784,9 @@ static Steinberg_tresult SMTG_STDMETHODCALLTYPE
 VST3View_onKeyUp(void* const self, const char16_t key_char, const int16_t key_code, const int16_t modifiers)
 {
     cplug_log("VST3View_onKeyUp => %p %hu %hu %hu", self, key_char, key_code, modifiers);
+    VST3View* const view = (VST3View*)self;
+    if (view->userGUI && cplug_guiKey(view->userGUI, key_char, key_code, modifiers, false))
+        return Steinberg_kResultTrue;
     return Steinberg_kResultFalse;
 }
 

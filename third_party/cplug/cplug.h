@@ -241,6 +241,11 @@ CPLUG_API void cplug_setParent(void* userGUI, void* hwnd_or_nsview);
 // CLAP only. VST3 simply create/destroy your window.
 CPLUG_API void cplug_setVisible(void* userGUI, bool visible);
 CPLUG_API void cplug_setScaleFactor(void* userGUI, float scale);
+// Called by the VST3/CLAP wrappers when the host routes a key event to
+// the view (IPlugView::onKeyDown/onKeyUp). Implementations should
+// forward to the editor and return true when the key was consumed
+// (the host then stops propagating it, e.g. to transport shortcuts).
+CPLUG_API bool cplug_guiKey(void* userGUI, uint16_t key_char, int32_t key_code, int32_t modifiers, bool down);
 CPLUG_API void cplug_getSize(void* userGUI, uint32_t* width, uint32_t* height);
 // Host is trying to resize, but giving you the chance to overwrite their size
 CPLUG_API void cplug_checkSize(void* userGUI, uint32_t* width, uint32_t* height);
