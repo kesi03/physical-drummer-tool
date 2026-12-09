@@ -14,7 +14,7 @@
 #define CPLUG_COMPANY_EMAIL  ""
 #define CPLUG_PLUGIN_NAME    "Physical Drummer"
 #define CPLUG_PLUGIN_URI     "urn:org.fmvibe:physical-drummer"
-#define CPLUG_PLUGIN_VERSION "1.0.0"
+#define CPLUG_PLUGIN_VERSION "1.0.1"
 
 #define CPLUG_VST3_CATEGORIES "Instrument|Drum"
 
