@@ -87,6 +87,16 @@ void pd_editor_set_program(PdEditor *ed, int prog)
     ed_host_set(ed, PD_PAR_PROGRAM, (float)prog);
     ed_host_set(ed, PD_PAR_DZ_PROG, (float)prog);
     pd_editor_sync_params(ed);
+    /* Firmware setProgram(): the name field adopts the new programme's
+       factory name (a dirty/user name is kept only when the programme
+       does not change). Mirror that so the field is never stuck on the
+       previous programme's name. */
+    if (!pd_instance_is_dirty(ed->inst) || ed->patch.program != prog)
+    {
+        ed_copy(ed->patch_name_buf, (int)sizeof ed->patch_name_buf, pd_engine_program_name(prog));
+        pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
+        pd_editor_sync_params(ed);
+    }
     pd_editor_load_pad(ed, ed->sel_pad);
 }
 
@@ -105,11 +115,14 @@ void pd_editor_load_pad(PdEditor *ed, int pad)
     }
     else
     {
+        /* Firmware current(): factoryFor(pad) keeps the factory
+           instrument's real kind/values in the working copy, so the
+           Drum Designer shows e.g. "Snare" (not "Factory sound") for
+           an undesigned snare pad. cur_designed stays 0. */
         PDDesignSlot fs;
         memset(&fs, 0, sizeof fs);
         if (pd_engine_factory_pad(prog, pad, &fs)) ed->cur = fs;
-        else ed->cur = ds;
-        ed->cur.kind = 0;
+        else { ed->cur = ds; ed->cur.kind = 0; }
     }
     /* The pad title field (one buffer, TF_PADTITLE) always shows the
        stored custom title of the selected pad, empty when unset. */
@@ -569,7 +582,18 @@ static void ed_commit_text(PdEditor *ed)
     if (ed->focus == TF_PATCHNAME)
         pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
     else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
-        pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
+    {
+        /* Firmware commit(): an explicit name wins ("" clears), and the
+           stored title is only written when the user actually edited
+           the field. The derived placeholder shown in the buffer must
+           never be committed over the stored custom title. */
+        const char *custom = ed->patch.padNames[ed->sel_pad];
+        const char *derived = pd_editor_pad_display_name(ed, ed->sel_pad);
+        if (strcmp(ed->pad_title_buf, derived) != 0 || (custom && custom[0]))
+            pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
+        else if (custom && custom[0])
+            pd_instance_set_pad_name(ed->inst, ed->sel_pad, custom);
+    }
     /* TF_COPYNAME is committed by the copy dialog's button handler */
 }
 
@@ -831,25 +855,16 @@ static void ed_set_kind(PdEditor *ed, int kind)
             ed->cur.cym.bell = 0.4f; ed->cur.cym.wash = 0.5f; ed->cur.cym.strike = 0.6f;
         }
         /* Seed freq/p1/p2 from the kind defaults (firmware KINDS[id].d)
-           only when coming from the factory placeholder (kind 0) or a
-           zeroed-out slot, so real edits are never clobbered. */
-        if ((was == 0 || was == kind) && kind != 16 && kind != 17 &&
-            ed->cur.freq <= 0.0f && ed->cur.p1 == 0.0f && ed->cur.p2 == 0.0f)
+           whenever the kind actually changes to a different kind whose
+           fields don't apply — the firmware rebuilds the field rows
+           from the new kind's spec + defaults on every kind change. */
+        if (was != kind && kind != 16 && kind != 17)
         {
             PDDesignSlot def;
             ed_inst_slot_from_kind(kind, &def);
             ed->cur.freq = def.freq;
             ed->cur.p1 = def.p1;
             ed->cur.p2 = def.p2;
-        }
-        else if (was != kind && kind != 16 && kind != 17 &&
-                 (ed->cur.freq <= 0.0f || ed->cur.p1 < 0.0f))
-        {
-            PDDesignSlot def;
-            ed_inst_slot_from_kind(kind, &def);
-            if (ed->cur.freq <= 0.0f) ed->cur.freq = def.freq;
-            if (ed->cur.p1 < 0.0f) ed->cur.p1 = def.p1;
-            if (ed->cur.p2 < 0.0f) ed->cur.p2 = def.p2;
         }
         if (ed->cur.gain <= 0.0f) ed->cur.gain = 1.0f;
     }
@@ -2249,6 +2264,13 @@ void pd_editor_char(PdEditor *ed, int unicode)
             buf[n + 2] = 0;
         }
     }
+    /* Commit preset/pad names live on every keystroke (like the
+       firmware's change listeners), so a programme switch or window
+       close can never silently discard an edit. */
+    if (ed->focus == TF_PATCHNAME)
+        pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
+    else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
+        pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
 }
 
 int pd_editor_tick(PdEditor *ed)
