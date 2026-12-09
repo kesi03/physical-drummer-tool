@@ -2,13 +2,15 @@
 # package.sh - build installable packages for Linux (.deb + .tar.gz)
 # and macOS (.pkg + .zip) from the staged plugin bundles in --dist.
 #
-# Usage: scripts/package.sh --os linux|macos [--dist build/dist] [--out out] [--version 1.0.0]
+# Usage: scripts/package.sh --os linux|macos [--dist build/dist] [--out out] [--version X]
+# Version defaults to the CMake project version (single source of truth);
+# --version overrides it (e.g. from a release tag).
 set -eu
 
 OS=""
 DIST="build/dist"
 OUT="out"
-VERSION="1.0.0"
+VERSION=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -19,6 +21,15 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
+
+# Resolve the version: --version > CMake project() version > 1.0.0.
+# (Strip a leading "v" if a tag like v1.2.3 was passed.)
+if [ -z "$VERSION" ]; then
+  VERSION="$(sed -n 's/.*project(PhysicalDrummer VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
+fi
+VERSION="${VERSION#v}"
+[ -n "$VERSION" ] || VERSION="1.0.0"
+echo "packaging version $VERSION"
 
 mkdir -p "$OUT"
 ROOT="$(pwd)"

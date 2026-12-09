@@ -1,11 +1,22 @@
 # package.ps1 - build the Windows installer (or a zip fallback).
-# Usage: pwsh scripts/package.ps1 [-DistDir build\dist] [-OutDir out] [-Version 1.0.0]
+# Usage: pwsh scripts/package.ps1 [-DistDir build\dist] [-OutDir out] [-Version X]
+# Version defaults to the CMake project version (single source of truth).
 param(
   [string]$DistDir = "build\dist",
   [string]$OutDir = "out",
-  [string]$Version = "1.0.0"
+  [string]$Version = ""
 )
 $ErrorActionPreference = "Stop"
+
+if (-not $Version) {
+  $cmake = Get-Content CMakeLists.txt -Raw
+  if ($cmake -match 'project\(PhysicalDrummer VERSION ([0-9][0-9.]*)') {
+    $Version = $Matches[1]
+  }
+}
+$Version = $Version.TrimStart('v')
+if (-not $Version) { $Version = "1.0.0" }
+Write-Host "packaging version $Version"
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 # Always produce a plain zip of the staged plugins.
