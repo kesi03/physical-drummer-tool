@@ -186,9 +186,17 @@ static void *pd_linux_events(void *arg)
                     if (code >= 0)
                     {
                         int down = ev.type == KeyPress;
+                        pd_gui_keylog("X11 %s keysym=%lu code=%d textfocus=%d",
+                                      down ? "KeyPress" : "KeyRelease", (unsigned long)ks, code,
+                                      pd_editor_has_text_focus(gui->common.ed));
                         pd_editor_key(gui->common.ed, code, down);
                         if (down && is_char && n > 0 && buf[0] >= 32 && buf[0] < 127)
-                            pd_editor_char(gui->common.ed, (unsigned char)buf[0]);
+                        {
+                            if (pd_gui_is_dup_char(&gui->common, (unsigned char)buf[0]))
+                                pd_gui_keylog("X11 char %d dup-suppressed (already via VST3)", (unsigned char)buf[0]);
+                            else
+                                pd_editor_char(gui->common.ed, (unsigned char)buf[0]);
+                        }
                         pd_gui_draw_now(&gui->common);
                         if (gui->has_window) pd_linux_blit(gui);
                     }
@@ -204,42 +212,35 @@ static void *pd_linux_events(void *arg)
     return NULL;
 }
 
-/* VST3 host-routed keys (Steinberg VirtualKeyCodes, see gui_win.c). */
+bool cplug_guiFocus(void *userGUI, bool focused)
+{
+    PdGuiLinux *gui = (PdGuiLinux *)userGUI;
+    pd_gui_keylog("cplug_guiFocus(%d)", focused ? 1 : 0);
+    if (focused && gui && gui->dpy && gui->has_window)
+        XSetInputFocus(gui->dpy, gui->win, RevertToParent, CurrentTime);
+    return true;
+}
+
+/* VST3 host-routed keys: mapping lives in pd_editor_map_vst3_key(). */
 bool cplug_guiKey(void *userGUI, uint16_t key_char, int32_t key_code, int32_t modifiers, bool down)
 {
     PdGuiLinux *gui = (PdGuiLinux *)userGUI;
-    int code = -1, is_char = 0;
-    unsigned int c = 0;
+    int is_char = 0;
+    int code;
     (void)modifiers;
     if (!gui || !gui->common.ed) return false;
-    if (key_char >= 32 && key_char < 127) { c = key_char; is_char = 1; code = (int)c; }
-    else if (key_code >= 128) { c = (unsigned int)(key_code - 128 + '0'); is_char = 1; code = (int)c; }
-    else
-    {
-        switch (key_code)
-        {
-        case 1: code = 8; break;
-        case 2: code = 9; break;
-        case 4: case 19: code = 13; break;
-        case 6: code = 27; break;
-        case 7: code = 32; break;
-        case 8: code = PD_KEY_PAGEDOWN; break;
-        case 9: code = PD_KEY_END; break;
-        case 10: code = PD_KEY_HOME; break;
-        case 11: code = PD_KEY_LEFT; break;
-        case 12: code = PD_KEY_UP; break;
-        case 13: code = PD_KEY_RIGHT; break;
-        case 14: code = PD_KEY_DOWN; break;
-        case 15: code = PD_KEY_PAGEUP; break;
-        case 16: code = PD_KEY_PAGEDOWN; break;
-        case 22: code = PD_KEY_DELETE; break;
-        default: break;
-        }
-    }
+    code = pd_editor_map_vst3_key((int)key_char, (int)key_code, &is_char);
+    pd_gui_keylog("VST3 onKey%s char=%d code=%d -> editor=%d is_char=%d textfocus=%d",
+                  down ? "Down" : "Up", (int)key_char, (int)key_code, code, is_char,
+                  pd_editor_has_text_focus(gui->common.ed));
     if (code < 0) return false;
     pthread_mutex_lock(&gui->lock);
     pd_editor_key(gui->common.ed, code, down);
-    if (down && is_char) pd_editor_char(gui->common.ed, (int)c);
+    if (down && is_char)
+    {
+        pd_gui_note_vst3_char(&gui->common, code);
+        pd_editor_char(gui->common.ed, code);
+    }
     pthread_mutex_unlock(&gui->lock);
     return true;
 }
@@ -248,8 +249,8 @@ static void pd_linux_grab_keyboard(void *gui_, int grab)
 {
     PdGuiLinux *gui = (PdGuiLinux *)gui_;
     if (!gui || !gui->dpy || !gui->has_window) return;
+    pd_gui_keylog("grab_keyboard(%d)", grab);
     if (grab) XSetInputFocus(gui->dpy, gui->win, RevertToParent, CurrentTime);
-    (void)grab;
 }
 
 void *cplug_createGUI(void *userPlugin)

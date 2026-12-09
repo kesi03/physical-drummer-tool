@@ -550,6 +550,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
 
     /* ---- header: title row ---- */
     pd_fb_text(&fb, 12, 24, 17.0f, C_ACCENT, "PHYSICAL DRUMMER");
+    pd_fb_text(&fb, 12 + pd_text_width("PHYSICAL DRUMMER", 17.0f) + 10, 24, 11.0f, C_FAINT,
+               "v" PD_EDITOR_VERSION);
     pd_fb_text(&fb, 288, 24, 12.0f, C_FAINT, "physical-modelling percussion · no samples");
     if (ed->status_ticks > 0 && ed->status[0])
     {

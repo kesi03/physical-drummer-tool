@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(PhysicalDrummer VERSION 1.0.2 LANGUAGES C)
+project(PhysicalDrummer VERSION 1.0.3 LANGUAGES C)
 
 # Single source of truth for the release version: generated header,
 # fed into the plugin descriptor, bundle metadata and packaging.
@@ -57,6 +57,15 @@ if(PD_BUILD_TESTS)
     target_link_libraries(test_engine PRIVATE m)
   endif()
   add_test(NAME engine COMMAND test_engine)
+
+  # editor input path: click text fields, type, copy-preset dialog
+  add_executable(test_editor tests/test_editor.c src/pd_editor.c src/pd_editor_draw.c)
+  target_include_directories(test_editor PRIVATE src "${CMAKE_BINARY_DIR}")
+  target_link_libraries(test_editor PRIVATE pd_core)
+  if(UNIX)
+    target_link_libraries(test_editor PRIVATE m)
+  endif()
+  add_test(NAME editor COMMAND test_editor)
 endif()
 
 # ---------------------------------------------------------------------------

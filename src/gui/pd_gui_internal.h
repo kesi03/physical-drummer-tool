@@ -5,13 +5,60 @@
    gui_linux.c). Each backend implements the cplug GUI entry points,
    owns the framebuffer and forwards input to the editor. */
 
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cplug.h"
 #include "pd_plugin_internal.h"
 #include "pd_editor.h"
+
+/* Milliseconds (wall clock); used only for duplicate-char suppression. */
+static inline uint64_t pd_gui_now_ms(void)
+{
+    struct timespec ts;
+    if (timespec_get(&ts, TIME_UTC) == 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+/* Append a line to the key-event log: %TEMP%\physical-drummer-keys.log
+   (or $PD_KEY_LOG; set PD_KEY_LOG=0 to disable). Hosts route keyboard
+   input very differently (VST3 onKeyDown vs OS focus vs neither), and
+   this log is what proves which path a given host actually delivers
+   when a text field appears dead. */
+static inline void pd_gui_keylog(const char *fmt, ...)
+{
+    char path[1024];
+    const char *env = getenv("PD_KEY_LOG");
+    FILE *f;
+    va_list ap;
+    if (env && env[0] == '0' && !env[1]) return;
+    if (env && env[0]) { snprintf(path, sizeof path, "%s", env); }
+    else
+    {
+#if defined(_WIN32)
+        char tmp[512];
+        DWORD n = GetTempPathA((DWORD)sizeof tmp, tmp);
+        if (n == 0 || n >= sizeof tmp) snprintf(path, sizeof path, "physical-drummer-keys.log");
+        else snprintf(path, sizeof path, "%sphysical-drummer-keys.log", tmp);
+#else
+        const char *td = getenv("TMPDIR");
+        if (!td || !td[0]) td = "/tmp";
+        snprintf(path, sizeof path, "%s/physical-drummer-keys.log", td);
+#endif
+    }
+    f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "[%llu] ", (unsigned long long)pd_gui_now_ms());
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
 
 #define PD_GUI_DEFAULT_W 880
 #define PD_GUI_DEFAULT_H 640
@@ -29,7 +76,31 @@ typedef struct PdGuiCommon
     float scale;
     int fb_w, fb_h;
     int visible;
+    /* Last char delivered via the VST3 onKeyDown route, for duplicate
+       suppression when the host ALSO delivers the native OS char
+       (WM_CHAR / keyDown: / XLookupString) for the same keystroke. */
+    int vst3_char;
+    uint64_t vst3_char_ms;
 } PdGuiCommon;
+
+static inline void pd_gui_note_vst3_char(PdGuiCommon *g, int c)
+{
+    g->vst3_char = c;
+    g->vst3_char_ms = pd_gui_now_ms();
+}
+
+/* 1 (and clears the record) when `c` was just delivered via VST3. */
+static inline int pd_gui_is_dup_char(PdGuiCommon *g, int c)
+{
+    if (g->vst3_char == c && g->vst3_char_ms &&
+        pd_gui_now_ms() - g->vst3_char_ms < 120)
+    {
+        g->vst3_char = 0;
+        g->vst3_char_ms = 0;
+        return 1;
+    }
+    return 0;
+}
 
 static inline int pd_gui_fb_resize(PdGuiCommon *g, int logical_w, int logical_h)
 {

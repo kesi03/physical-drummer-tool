@@ -19,7 +19,7 @@
 #include "pd_version.h"
 #define CPLUG_PLUGIN_VERSION PD_VERSION
 #else
-#define CPLUG_PLUGIN_VERSION "1.0.1"
+#define CPLUG_PLUGIN_VERSION "dev"
 #endif
 
 #define CPLUG_VST3_CATEGORIES "Instrument|Drum"

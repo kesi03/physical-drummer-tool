@@ -18,6 +18,10 @@ typedef struct PdGuiWin
 
 #define MY_TIMER_ID 1
 
+#ifndef DLG_WANTALLKEYS
+#define DLG_WANTALLKEYS 0x0004
+#endif
+
 static volatile long pd_win_class_counter;
 
 static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -64,11 +68,25 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE:
         if (gui) pd_editor_motion(gui->common.ed, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         break;
+    case WM_GETDLGCODE:
+        /* We are a text-editing editor: claim every key (chars, Tab,
+           arrows) so dialog-managed hosts don't divert them. */
+        return DLG_WANTALLKEYS;
+    case WM_MOUSEACTIVATE:
+        /* Hosts (Reason) refocus their own frame on activation and can
+           steal OS focus back after a click; re-grab for text fields. */
+        if (gui && pd_editor_has_text_focus(gui->common.ed)) SetFocus(hwnd);
+        break;
     case WM_LBUTTONDOWN:
         if (gui)
         {
             SetCapture(hwnd);
             pd_editor_mouse(gui->common.ed, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 1, 1);
+            if (pd_editor_has_text_focus(gui->common.ed)) SetFocus(hwnd);
+            pd_gui_keylog("WM_LBUTTONDOWN x=%d y=%d textfocus=%d hwndfocus=%d",
+                          GET_X_LPARAM(lp), GET_Y_LPARAM(lp),
+                          pd_editor_has_text_focus(gui->common.ed),
+                          GetFocus() == hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
         }
         break;
@@ -77,6 +95,7 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             ReleaseCapture();
             pd_editor_mouse(gui->common.ed, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 1, 0);
+            if (pd_editor_has_text_focus(gui->common.ed)) SetFocus(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
         }
         break;
@@ -95,7 +114,18 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, NULL, FALSE);
         break;
     case WM_CHAR:
-        if (gui && wp >= 32 && wp < 127) pd_editor_char(gui->common.ed, (int)wp);
+        if (gui && wp >= 32 && wp < 127)
+        {
+            if (pd_gui_is_dup_char(&gui->common, (int)wp))
+            {
+                pd_gui_keylog("WM_CHAR %d dup-suppressed (already via VST3)", (int)wp);
+            }
+            else
+            {
+                pd_gui_keylog("WM_CHAR %d focus=%d", (int)wp, pd_editor_has_text_focus(gui->common.ed));
+                pd_editor_char(gui->common.ed, (int)wp);
+            }
+        }
         break;
     case WM_KEYDOWN:
     case WM_KEYUP:
@@ -123,6 +153,8 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if ((wp >= '0' && wp <= '9') || (wp >= 'A' && wp <= 'Z')) code = (int)wp;
             break;
         }
+        pd_gui_keylog("WM_%s vk=%d code=%d focus=%d", down ? "KEYDOWN" : "KEYUP",
+                      (int)wp, code, gui ? pd_editor_has_text_focus(gui->common.ed) : 0);
         if (code >= 0)
         {
             pd_editor_key(gui->common.ed, code, down);
@@ -131,7 +163,10 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     }
     case WM_SETFOCUS:
-        if (gui) SetFocus(hwnd);
+        pd_gui_keylog("WM_SETFOCUS textfocus=%d", gui ? pd_editor_has_text_focus(gui->common.ed) : 0);
+        break;
+    case WM_KILLFOCUS:
+        pd_gui_keylog("WM_KILLFOCUS textfocus=%d", gui ? pd_editor_has_text_focus(gui->common.ed) : 0);
         break;
     default:
         break;
@@ -143,6 +178,7 @@ static void pd_win_grab_keyboard(void *gui_, int grab)
 {
     PdGuiWin *gui = (PdGuiWin *)gui_;
     if (!gui || !gui->hwnd) return;
+    pd_gui_keylog("grab_keyboard(%d) hwnd=%p", grab, (void *)gui->hwnd);
     if (grab) SetFocus(gui->hwnd);
     /* releasing focus is handled by the host moving focus elsewhere */
 }
@@ -231,43 +267,32 @@ void cplug_setVisible(void *userGUI, bool visible)
     if (visible) InvalidateRect(gui->hwnd, NULL, FALSE);
 }
 
-/* Steinberg VirtualKeyCodes (pluginterfaces/base/keycodes.h):
-   KEY_BACK=1 TAB=2 CLEAR=3 RETURN=4 PAUSE=5 ESCAPE=6 SPACE=7 NEXT=8
-   END=9 HOME=10 LEFT=11 UP=12 RIGHT=13 DOWN=14 PAGEUP=15 PAGEDOWN=16
-   ENTER=19 INSERT=21 DELETE=22; ASCII letters/digits = char+128. */
+bool cplug_guiFocus(void *userGUI, bool focused)
+{
+    PdGuiWin *gui = (PdGuiWin *)userGUI;
+    pd_gui_keylog("cplug_guiFocus(%d)", focused ? 1 : 0);
+    if (focused && gui && gui->hwnd) SetFocus(gui->hwnd);
+    return true;   /* we accept keyboard focus */
+}
+
+/* VST3 host-routed keys: mapping lives in pd_editor_map_vst3_key(). */
 bool cplug_guiKey(void *userGUI, uint16_t key_char, int32_t key_code, int32_t modifiers, bool down)
 {
     PdGuiWin *gui = (PdGuiWin *)userGUI;
-    int code = -1;
     int is_char = 0;
+    int code;
     (void)modifiers;
     if (!gui || !gui->common.ed) return false;
-    if (key_char >= 32 && key_char < 127) { is_char = 1; code = (int)key_char; }
-    else if (key_code >= 128) { code = key_code - 128 + '0'; is_char = code >= '0' && code <= '9' || code >= 'A' && code <= 'Z'; }
-    else
-    {
-        switch (key_code)
-        {
-        case 1: code = 8; break;
-        case 2: code = 9; break;
-        case 4: case 19: code = 13; break;
-        case 6: code = 27; break;
-        case 7: code = 32; break;
-        case 8: code = PD_KEY_PAGEDOWN; break;
-        case 9: code = PD_KEY_END; break;
-        case 10: code = PD_KEY_HOME; break;
-        case 11: code = PD_KEY_LEFT; break;
-        case 12: code = PD_KEY_UP; break;
-        case 13: code = PD_KEY_RIGHT; break;
-        case 14: code = PD_KEY_DOWN; break;
-        case 15: code = PD_KEY_PAGEUP; break;
-        case 16: code = PD_KEY_PAGEDOWN; break;
-        case 22: code = PD_KEY_DELETE; break;
-        default: break;
-        }
-    }
+    code = pd_editor_map_vst3_key((int)key_char, (int)key_code, &is_char);
+    pd_gui_keylog("VST3 onKey%s char=%d code=%d -> editor=%d is_char=%d textfocus=%d",
+                  down ? "Down" : "Up", (int)key_char, (int)key_code, code, is_char,
+                  pd_editor_has_text_focus(gui->common.ed));
     if (code < 0) return false;
-    if (down && is_char) pd_editor_char(gui->common.ed, code);
+    if (down && is_char)
+    {
+        pd_gui_note_vst3_char(&gui->common, code);
+        pd_editor_char(gui->common.ed, code);
+    }
     pd_editor_key(gui->common.ed, code, down);
     if (gui->hwnd) InvalidateRect(gui->hwnd, NULL, FALSE);
     return true;

@@ -208,47 +208,53 @@ static void pd_handle_key(PdGuiMac *gui, id event, int down)
     if (len == 0) return;
     c = (unsigned int)((unsigned short (*)(id, SEL, unsigned long))objc_msgSend)(chars, sel_registerName("characterAtIndex:"), 0UL);
     code = pd_map_char(c, &is_char);
+    pd_gui_keylog("mac key%s char=%u code=%d is_char=%d textfocus=%d",
+                  down ? "Down" : "Up", c, code, is_char,
+                  pd_editor_has_text_focus(gui->common.ed));
     if (code < 0) return;
     pd_editor_key(gui->common.ed, code, down);
-    if (down && is_char) pd_editor_char(gui->common.ed, (int)c);
+    if (down && is_char)
+    {
+        if (pd_gui_is_dup_char(&gui->common, (int)c))
+            pd_gui_keylog("mac char %u dup-suppressed (already via VST3)", c);
+        else
+            pd_editor_char(gui->common.ed, (int)c);
+    }
     ((void (*)(id, SEL, BOOL))objc_msgSend)(gui->view, sel_registerName("setNeedsDisplay:"), YES);
 }
 
-/* VST3 host-routed keys (Steinberg VirtualKeyCodes, see gui_win.c). */
+bool cplug_guiFocus(void *userGUI, bool focused)
+{
+    PdGuiMac *gui = (PdGuiMac *)userGUI;
+    pd_gui_keylog("cplug_guiFocus(%d)", focused ? 1 : 0);
+    if (focused && gui && gui->view)
+    {
+        id win = ((id (*)(id, SEL))objc_msgSend)(gui->view, sel_registerName("window"));
+        if (win)
+            ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("makeFirstResponder:"), gui->view);
+    }
+    return true;
+}
+
+/* VST3 host-routed keys: mapping lives in pd_editor_map_vst3_key(). */
 bool cplug_guiKey(void *userGUI, uint16_t key_char, int32_t key_code, int32_t modifiers, bool down)
 {
     PdGuiMac *gui = (PdGuiMac *)userGUI;
-    int code = -1, is_char = 0;
-    unsigned int c = 0;
+    int is_char = 0;
+    int code;
     (void)modifiers;
     if (!gui || !gui->common.ed) return false;
-    if (key_char >= 32 && key_char < 127) { c = key_char; is_char = 1; code = (int)c; }
-    else if (key_code >= 128) { c = (unsigned int)(key_code - 128 + '0'); is_char = 1; code = (int)c; }
-    else
-    {
-        switch (key_code)
-        {
-        case 1: code = 8; break;
-        case 2: code = 9; break;
-        case 4: case 19: code = 13; break;
-        case 6: code = 27; break;
-        case 7: code = 32; break;
-        case 8: code = PD_KEY_PAGEDOWN; break;
-        case 9: code = PD_KEY_END; break;
-        case 10: code = PD_KEY_HOME; break;
-        case 11: code = PD_KEY_LEFT; break;
-        case 12: code = PD_KEY_UP; break;
-        case 13: code = PD_KEY_RIGHT; break;
-        case 14: code = PD_KEY_DOWN; break;
-        case 15: code = PD_KEY_PAGEUP; break;
-        case 16: code = PD_KEY_PAGEDOWN; break;
-        case 22: code = PD_KEY_DELETE; break;
-        default: break;
-        }
-    }
+    code = pd_editor_map_vst3_key((int)key_char, (int)key_code, &is_char);
+    pd_gui_keylog("VST3 onKey%s char=%d code=%d -> editor=%d is_char=%d textfocus=%d",
+                  down ? "Down" : "Up", (int)key_char, (int)key_code, code, is_char,
+                  pd_editor_has_text_focus(gui->common.ed));
     if (code < 0) return false;
     pd_editor_key(gui->common.ed, code, down);
-    if (down && is_char) pd_editor_char(gui->common.ed, (int)c);
+    if (down && is_char)
+    {
+        pd_gui_note_vst3_char(&gui->common, code);
+        pd_editor_char(gui->common.ed, code);
+    }
     if (gui->view) ((void (*)(id, SEL, BOOL))objc_msgSend)(gui->view, sel_registerName("setNeedsDisplay:"), YES);
     return true;
 }
@@ -325,6 +331,7 @@ static void pd_mac_grab_keyboard(void *gui_, int grab)
     PdGuiMac *gui = (PdGuiMac *)gui_;
     id win;
     if (!gui || !gui->view) return;
+    pd_gui_keylog("grab_keyboard(%d)", grab);
     if (!grab) return;   /* host resigns first-responder on its own */
     win = ((id (*)(id, SEL))objc_msgSend)(gui->view, sel_registerName("window"));
     if (win)

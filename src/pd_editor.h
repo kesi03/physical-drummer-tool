@@ -66,6 +66,19 @@ void pd_editor_key(PdEditor *ed, int code, int down);
 /* Character input for text fields (from WM_CHAR / insertText / XLookupString). */
 void pd_editor_char(PdEditor *ed, int unicode);
 
+/* 1 while a text field has editor focus (backends use this to re-grab
+   OS keyboard focus on mouse activity; some hosts steal it back). */
+int pd_editor_has_text_focus(PdEditor *ed);
+
+/* Map a VST3 IPlugView key event (Steinberg VirtualKeyCodes) onto an
+   editor key code: returns the pd_editor_key() code, or -1 when the
+   event is not one we consume, and sets *is_char when `code` is also a
+   printable character to feed pd_editor_char(). Accepts every encoding
+   hosts use in practice: unicode `key_char`, Steinberg ASCII virtual
+   codes (>=128) and specials (keycodes.h), and raw Windows VK codes
+   as a fallback when key_char is 0. */
+int pd_editor_map_vst3_key(int key_char, int key_code, int *is_char);
+
 /* Periodic tick (~30 Hz): animations. Returns 1 when a redraw is due. */
 int pd_editor_tick(PdEditor *ed);
 

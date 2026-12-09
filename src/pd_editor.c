@@ -85,13 +85,17 @@ static void ed_grab_kbd(PdEditor *ed, int grab)
     if (ed->host.grab_keyboard) ed->host.grab_keyboard(ed->host.ud, grab);
 }
 
-/* Set the text-focus field and grab/release keyboard focus to match. */
+/* Set the text-focus field and grab/release keyboard focus to match.
+   Grab on EVERY entry into a text field, even field-to-field or while
+   already focused: hosts (Reason especially) happily steal OS focus
+   back after a click, and a second click must re-grab or typing is
+   dead while the editor still believes it is focused. */
 static void ed_set_focus(PdEditor *ed, int focus)
 {
     int was = ed->focus;
     ed->focus = focus;
-    if (focus != TF_NONE && was == TF_NONE) ed_grab_kbd(ed, 1);
-    else if (focus == TF_NONE && was != TF_NONE) ed_grab_kbd(ed, 0);
+    if (focus != TF_NONE) ed_grab_kbd(ed, 1);
+    else if (was != TF_NONE) ed_grab_kbd(ed, 0);
 }
 
 void pd_editor_set_program(PdEditor *ed, int prog)
@@ -1903,7 +1907,9 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         ed->copy_category = ed->patch.category;
         ed->dialog = DLG_COPY;
         ed->dd_open = DD_NONE;
-        ed_set_focus(ed, TF_NONE);
+        /* Focus the name field straight away: the whole point of the
+           dialog is naming the copy, so typing must work immediately. */
+        ed_set_focus(ed, TF_COPYNAME);
         return;
     }
     if (ed_in_rect(lx, ly, ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_IMPORT); return; }
@@ -2293,6 +2299,87 @@ void pd_editor_char(PdEditor *ed, int unicode)
         pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
     else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
         pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
+}
+
+int pd_editor_has_text_focus(PdEditor *ed)
+{
+    return ed && ed->focus != TF_NONE;
+}
+
+/* Steinberg VirtualKeyCodes (pluginterfaces/base/keycodes.h) and the
+   Windows VK fallbacks some hosts send instead. See pd_editor.h. */
+int pd_editor_map_vst3_key(int key_char, int key_code, int *is_char)
+{
+    int dummy;
+    if (!is_char) is_char = &dummy;
+    *is_char = 0;
+
+    /* unicode character path (host already applied shift/layout) */
+    if (key_char == 8) return 8;
+    if (key_char == 9) return 9;
+    if (key_char == 13 || key_char == 10) return 13;
+    if (key_char == 27) return 27;
+    if (key_char == 127) return 8;              /* DEL char = Backspace on macOS-style hosts */
+    if (key_char >= 32 && key_char < 0x800) { *is_char = 1; return key_char; }
+
+    /* Steinberg ASCII virtual codes: '0'-'9','A'-'Z' at 128 + (c-'0') */
+    if (key_code >= 128)
+    {
+        int c = key_code - 128 + '0';
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) { *is_char = 1; return c; }
+        return -1;
+    }
+
+    /* Steinberg VirtualKeyCodes */
+    switch (key_code)
+    {
+    case 1: return 8;                            /* KEY_BACK */
+    case 2: return 9;                            /* KEY_TAB */
+    case 4: case 19: return 13;                  /* KEY_RETURN / KEY_ENTER */
+    case 6: return 27;                           /* KEY_ESCAPE */
+    case 7: *is_char = 1; return 32;             /* KEY_SPACE */
+    case 8: return PD_KEY_PAGEDOWN;              /* KEY_NEXT */
+    case 9: return PD_KEY_END;                   /* KEY_END */
+    case 10: return PD_KEY_HOME;                 /* KEY_HOME */
+    case 11: return PD_KEY_LEFT;
+    case 12: return PD_KEY_UP;
+    case 13: return PD_KEY_RIGHT;
+    case 14: return PD_KEY_DOWN;
+    case 15: return PD_KEY_PAGEUP;
+    case 16: return PD_KEY_PAGEDOWN;
+    case 22: return PD_KEY_DELETE;               /* KEY_DELETE */
+    default: break;
+    }
+
+    /* Raw Windows VK fallback (key_char==0 only): letters/digits and
+       the usual editing keys, for hosts that pass VK codes through. */
+    if (key_char == 0)
+    {
+        if ((key_code >= '0' && key_code <= '9') || (key_code >= 'A' && key_code <= 'Z'))
+        {
+            *is_char = 1;
+            return key_code;
+        }
+        switch (key_code)
+        {
+        case 8: return 8;                        /* VK_BACK */
+        case 9: return 9;                        /* VK_TAB */
+        case 13: return 13;                      /* VK_RETURN */
+        case 27: return 27;                      /* VK_ESCAPE */
+        case 32: *is_char = 1; return 32;        /* VK_SPACE */
+        case 33: return PD_KEY_PAGEUP;           /* VK_PRIOR */
+        case 34: return PD_KEY_PAGEDOWN;         /* VK_NEXT */
+        case 35: return PD_KEY_END;
+        case 36: return PD_KEY_HOME;
+        case 37: return PD_KEY_LEFT;
+        case 38: return PD_KEY_UP;
+        case 39: return PD_KEY_RIGHT;
+        case 40: return PD_KEY_DOWN;
+        case 46: return PD_KEY_DELETE;          /* VK_DELETE */
+        default: break;
+        }
+    }
+    return -1;
 }
 
 int pd_editor_tick(PdEditor *ed)

@@ -8,6 +8,14 @@
 #include "pd_engine.h"
 #include "pd_params.h"
 
+/* App version (CMake project version, generated pd_version.h). */
+#if defined(__has_include) && __has_include("pd_version.h")
+#include "pd_version.h"
+#define PD_EDITOR_VERSION PD_VERSION
+#else
+#define PD_EDITOR_VERSION "dev"
+#endif
+
 /* Logical editor size (framebuffer pixels are scaled to this). */
 #define ED_W 880
 #define ED_H 640

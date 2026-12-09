@@ -817,8 +817,11 @@ static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3View_onSize(void* const self
 static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3View_onFocus(void* const self, const Steinberg_TBool state)
 {
     cplug_log("VST3View_onFocus => %p %hhu", state);
-    // TODO: Ableton seems to lose track of who has focus. Not sure if this is an Ableton bug or our fault.
-    return Steinberg_kResultFalse;
+    VST3View* const view = (VST3View*)self;
+    if (view->userGUI) cplug_guiFocus(view->userGUI, state != 0);
+    // Accept focus: some hosts only route onKeyDown to views that
+    // report having taken focus (Reason/Ableton both misbehave here).
+    return Steinberg_kResultTrue;
 }
 
 static Steinberg_tresult SMTG_STDMETHODCALLTYPE VST3View_setFrame(void* const self, Steinberg_IPlugFrame* const frame)
