@@ -373,6 +373,9 @@ typedef struct PDEngine
     PDInstr slots[PD_FOLK + 1][16];        /* Drum Designer, per program */
     PDGeometry geo[PD_FOLK + 1][16];       /* geometry of K_GEOM slots */
     PDCymGeometry cym[PD_FOLK + 1][16];    /* geometry of K_GEOM_CYM slots */
+    /* Note-on ring for editor pad flash (see physical_drummer.h). */
+    volatile unsigned noteon_count;
+    volatile int noteon_note[8], noteon_pad[8];
 } PDEngine;
 
 
@@ -1083,6 +1086,9 @@ void physical_drummer_note_on(PDEngine *e, int note, int velocity)
 
     in = instrument_for(e, e->program, note, &pad);
     if (!in) return;
+    e->noteon_note[e->noteon_count & 7] = note;
+    e->noteon_pad[e->noteon_count & 7] = pad;
+    e->noteon_count++;
 
     /* closed / pedal hat chokes the open hat */
     if (in->kind == K_HAT_C ||
@@ -1209,5 +1215,20 @@ void physical_drummer_render(PDEngine *e, float *outL, float *outR, int frames)
 }
 
 int physical_drummer_voices(const PDEngine *e) { return e->voiceCount; }
+
+unsigned physical_drummer_noteon_count(const PDEngine *e) { return e ? e->noteon_count : 0; }
+
+int physical_drummer_noteon_get(const PDEngine *e, unsigned seq, int *note_out, int *pad_out)
+{
+    unsigned cur;
+    if (!e || seq == 0) return 0;
+    cur = e->noteon_count;
+    if (seq > cur || cur - seq >= 8) return 0;
+    /* seq is the 1-based counter value after the write (first note-on
+       has seq 1), so it lives in slot (seq-1) & 7 */
+    if (note_out) *note_out = e->noteon_note[(seq - 1) & 7];
+    if (pad_out) *pad_out = e->noteon_pad[(seq - 1) & 7];
+    return 1;
+}
 
 #endif

@@ -189,7 +189,10 @@ static void *pd_linux_events(void *arg)
                         pd_gui_keylog("X11 %s keysym=%lu code=%d textfocus=%d",
                                       down ? "KeyPress" : "KeyRelease", (unsigned long)ks, code,
                                       pd_editor_has_text_focus(gui->common.ed));
-                        pd_editor_key(gui->common.ed, code, down);
+                        /* while editing, characters come from XLookupString
+                           below; raw keysyms must not reach pad playing */
+                        if (!(down && is_char && pd_editor_has_text_focus(gui->common.ed)))
+                            pd_editor_key(gui->common.ed, code, down);
                         if (down && is_char && n > 0 && buf[0] >= 32 && buf[0] < 127)
                         {
                             if (pd_gui_is_dup_char(&gui->common, (unsigned char)buf[0]))

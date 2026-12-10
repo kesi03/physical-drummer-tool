@@ -3,9 +3,12 @@
 
 /*
  * pd_editor.h - the Physical Drummer editor, drawn into a 32-bit
- * framebuffer (0xAARRGGBB) with a baked bitmap font. One implementation
- * for Windows, macOS and Linux; the platform backends (src/gui/) blit
- * the framebuffer and forward input events here.
+ * framebuffer (0xAARRGGBB). Rendering is via Raylib offscreen
+ * (src/gui/pd_raylib.c) with a software-rasterizer fallback (baked
+ * bitmap font); both share the widget/layout code in
+ * pd_editor_draw.c. One implementation for Windows, macOS and Linux;
+ * the platform backends (src/gui/) blit the framebuffer and forward
+ * input events here.
  *
  * Coordinates passed to mouse/motion are framebuffer pixels; the editor
  * maps them onto its logical 880x640 layout.

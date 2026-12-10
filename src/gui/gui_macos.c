@@ -212,7 +212,11 @@ static void pd_handle_key(PdGuiMac *gui, id event, int down)
                   down ? "Down" : "Up", c, code, is_char,
                   pd_editor_has_text_focus(gui->common.ed));
     if (code < 0) return;
-    pd_editor_key(gui->common.ed, code, down);
+    /* charactersIgnoringModifiers strips Shift: while editing, the
+       real character arrives via pd_editor_char below; feeding the
+       unshifted code to pd_editor_key played pads instead. */
+    if (!(down && is_char && pd_editor_has_text_focus(gui->common.ed)))
+        pd_editor_key(gui->common.ed, code, down);
     if (down && is_char)
     {
         if (pd_gui_is_dup_char(&gui->common, (int)c))

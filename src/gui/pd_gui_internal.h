@@ -60,12 +60,15 @@ static inline void pd_gui_keylog(const char *fmt, ...)
     fclose(f);
 }
 
-#define PD_GUI_DEFAULT_W 880
-#define PD_GUI_DEFAULT_H 640
+/* Default host-facing window size: 1.5x the 880x640 logical layout.
+   The editor rasterizes at framebuffer resolution, so larger windows
+   (initial or host-resized within [MIN,MAX]) stay crisp. */
+#define PD_GUI_DEFAULT_W 1320
+#define PD_GUI_DEFAULT_H 960
 #define PD_GUI_MIN_W     640
 #define PD_GUI_MIN_H     460
-#define PD_GUI_MAX_W     1600
-#define PD_GUI_MAX_H     1200
+#define PD_GUI_MAX_W     1920
+#define PD_GUI_MAX_H     1440
 
 typedef struct PdGuiCommon
 {

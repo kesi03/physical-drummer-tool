@@ -13,6 +13,9 @@
 
 #include "pd_editor_internal.h"
 #include "pd_phys_presets.h"
+/* Note: gui/pd_raylib.h is deliberately not included here - raylib.h
+   collides with <windows.h> (Rectangle/CloseWindow/ShowCursor). The
+   acquire/release prototypes live in pd_editor_internal.h. */
 
 #ifdef _WIN32
 #include <windows.h>
@@ -98,12 +101,26 @@ static void ed_set_focus(PdEditor *ed, int focus)
     else if (was != TF_NONE) ed_grab_kbd(ed, 0);
 }
 
+static void ed_user_capture(PdEditor *ed);   /* defined with the library below */
+
 void pd_editor_set_program(PdEditor *ed, int prog)
 {
     int old_prog;
     if (prog < 0) prog = 0;
     if (prog >= pd_engine_program_count()) prog = pd_engine_program_count() - 1;
     ed->kb_pad = -1;
+    if (ed->user_active >= 0 && ed->user_active < ed->user_count)
+        ed_user_capture(ed);   /* switching to factory keeps user edits */
+    ed->user_active = -1;
+    /* Factory pads must be pure factory: wipe every designed slot
+       (apply_patch will restore the blue preset's slots on demand). */
+    {
+        int pad;
+        PDDesignSlot empty;
+        memset(&empty, 0, sizeof empty);
+        for (pad = 0; pad < 16; pad++)
+            pd_instance_design_set_slot(ed->inst, prog, pad, &empty);
+    }
     memset(ed->phys_name, 0, sizeof ed->phys_name);   /* provenance is per-program */
     ed->phys_draft_valid = 0;
     old_prog = (int)ed->params[PD_PAR_PROGRAM];
@@ -598,6 +615,7 @@ PdEditor *pd_editor_create(PdInstance *inst, const PdEditorHost *host)
     PdEditor *ed = (PdEditor *)calloc(1, sizeof *ed);
     const char *home;
     if (!ed) return NULL;
+    pd_raylib_acquire();   /* refcount the offscreen GL context (see gui/pd_raylib.c) */
     ed->inst = inst;
     if (host) ed->host = *host;
     ed->fb_w = ED_W;
@@ -612,6 +630,10 @@ PdEditor *pd_editor_create(PdInstance *inst, const PdEditorHost *host)
     home = getenv("HOME");
     if (!home || !home[0]) home = getenv("USERPROFILE");
     ed_copy(ed->fb_dir, (int)sizeof ed->fb_dir, home && home[0] ? home : ".");
+    ed->midi_seen = pd_instance_noteon_count(inst);
+    ed->user_cap = 0;
+    ed->user_count = 0;
+    ed->user_active = -1;
     return ed;
 }
 
@@ -619,7 +641,9 @@ void pd_editor_destroy(PdEditor *ed)
 {
     if (!ed) return;
     free(ed->fb_entries);
+    free(ed->user_presets);
     free(ed);
+    pd_raylib_release();
 }
 
 void pd_editor_resize(PdEditor *ed, int fb_width, int fb_height)
@@ -640,6 +664,68 @@ void pd_editor_refresh(PdEditor *ed)
     pd_editor_load_pad(ed, ed->sel_pad);
 }
 
+/* ---- imported preset library (session) ------------------------------------------ */
+
+static void ed_user_capture(PdEditor *ed)
+{
+    PDPatch cur;
+    if (!ed || ed->user_active < 0 || ed->user_active >= ed->user_count) return;
+    if (pd_instance_capture_patch(ed->inst, &cur) == 0)
+        ed->user_presets[ed->user_active] = cur;
+}
+
+static int ed_user_add(PdEditor *ed, const PDPatch *p)
+{
+    int idx;
+    if (!ed || !p) return -1;
+    if (ed->user_count >= ed->user_cap)
+    {
+        int nc = ed->user_cap ? ed->user_cap * 2 : 8;
+        PDPatch *np = (PDPatch *)realloc(ed->user_presets, sizeof(PDPatch) * (size_t)nc);
+        if (!np) return -1;
+        ed->user_presets = np;
+        ed->user_cap = nc;
+    }
+    idx = ed->user_count++;
+    ed->user_presets[idx] = *p;
+    return idx;
+}
+
+int pd_editor_user_active(PdEditor *ed)
+{
+    return ed ? ed->user_active : -1;
+}
+
+void pd_editor_user_apply(PdEditor *ed, int idx)
+{
+    if (!ed || idx < 0 || idx >= ed->user_count) return;
+    ed_user_capture(ed);        /* keep edits to the currently active preset */
+    ed->user_active = idx;
+    pd_instance_apply_patch(ed->inst, &ed->user_presets[idx]);
+    pd_editor_refresh(ed);
+    memset(ed->phys_name, 0, sizeof ed->phys_name);
+    ed->phys_draft_valid = 0;
+    pd_editor_load_pad(ed, ed->sel_pad);
+    pd_editor_sync_params(ed);
+    if (ed->focus != TF_PATCHNAME)
+        ed_copy(ed->patch_name_buf, (int)sizeof ed->patch_name_buf, ed->patch.name);
+}
+
+void pd_editor_user_remove(PdEditor *ed, int idx)
+{
+    char msg[96];
+    if (!ed || idx < 0 || idx >= ed->user_count) return;
+    snprintf(msg, sizeof msg, "Removed %s", ed->user_presets[idx].name);
+    if (idx < ed->user_active) ed->user_active--;
+    else if (idx == ed->user_active) ed->user_active = -1;
+    if (idx < ed->user_count - 1)
+        memmove(&ed->user_presets[idx], &ed->user_presets[idx + 1],
+                sizeof(PDPatch) * (size_t)(ed->user_count - idx - 1));
+    ed->user_count--;
+    pd_editor_set_status(ed, msg);
+    pd_editor_sync_params(ed);
+}
+
 /* ---- text fields --------------------------------------------------------------------- */
 
 static char *ed_focus_buf(PdEditor *ed, int *max)
@@ -658,7 +744,10 @@ static char *ed_focus_buf(PdEditor *ed, int *max)
 static void ed_commit_text(PdEditor *ed)
 {
     if (ed->focus == TF_PATCHNAME)
+    {
         pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
+        ed_user_capture(ed);   /* renamed preset keeps its new name on switch */
+    }
     else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
     {
         /* Firmware commit(): the field holds only the custom title
@@ -839,6 +928,10 @@ static void ed_fb_confirm(PdEditor *ed)
         PDPatch p;
         if (pd_patch_read_file(path, &p) == 0)
         {
+            int idx;
+            ed_user_capture(ed);   /* preserve edits to the outgoing preset */
+            idx = ed_user_add(ed, &p);
+            ed->user_active = idx;
             pd_instance_apply_patch(ed->inst, &p);
             ed_set_focus(ed, TF_NONE);
             pd_editor_refresh(ed);
@@ -848,6 +941,7 @@ static void ed_fb_confirm(PdEditor *ed)
                 snprintf(msg, sizeof msg, "Imported %s", p.name);
                 pd_editor_set_status(ed, msg);
             }
+            ed->tab = TAB_PRESETS;
         }
         else
         {
@@ -897,6 +991,63 @@ static void ed_audition(PdEditor *ed, int pad, int on)
     if (ed->host.push_note)
         ed->host.push_note(ed->host.ud, ed_pad_note(ed, pad), on ? 110 : 0);
     if (on) ed->flash[pad] = 12;
+    /* Our own audition note-ons also land in the engine ring; advance
+       the cursor so the tick poller doesn't re-flash them. */
+    if (!on) ed->midi_seen = pd_instance_noteon_count(ed->inst);
+}
+
+/* Link tables mirror GM_LINK in the vendored DSP (program -> table). */
+static const uint8_t ED_GM_LINK[7][16][2] =
+{
+    { {35,36},{38,40},{42,44},{46,0},{50,0},{47,0},{45,0},{49,57},{51,59},{56,0},{39,0},{37,0},{55,0},{52,0},{60,0},{63,0} },
+    { {64,0},{0,0},{63,0},{0,0},{61,0},{60,0},{0,0},{56,0},{76,0},{77,0},{75,0},{81,0},{67,0},{68,0},{70,0},{69,0} },
+    { {76,0},{77,0},{75,0},{35,36},{38,40},{37,0},{43,0},{41,0},{74,0},{69,0},{0,0},{0,0},{48,0},{47,0},{45,0},{50,0} },
+    { {0,0},{56,0},{81,0},{67,0},{68,0},{0,0},{55,0},{49,57},{51,59},{52,0},{42,44},{46,0},{54,0},{0,0},{0,0},{0,0} },
+    { {64,0},{0,0},{63,0},{0,0},{62,0},{60,0},{61,0},{65,0},{66,0},{38,0},{37,0},{56,0},{75,0},{74,0},{70,0},{69,0} },
+    { {41,0},{43,0},{45,0},{47,0},{35,36},{38,0},{40,0},{52,0},{57,0},{49,0},{55,0},{0,0},{81,0},{59,0},{54,0},{37,0} },
+    { {38,40},{51,59},{43,55},{42,44},{73,74},{78,79},{76,77},{75,37},{65,66},{41,45},{63,64},{56,67},{80,81},{46,39},{53,0},{35,36} },
+};
+
+static int ed_gm_link_table(int prog)
+{
+    switch (prog)
+    {
+    case 1: return 1;  /* latin */
+    case 2: return 2;  /* wood */
+    case 3: return 3;  /* metal */
+    case 4: return 4;  /* salsa */
+    case 5: return 5;  /* orchestral */
+    case 6: return 6;  /* folk */
+    default: return 0;
+    }
+}
+
+/* Map a sounding note to the pad-grid cell to flash (-1: none). */
+static int ed_midi_flash_pad(PdEditor *ed, int note, int engine_pad)
+{
+    int prog = (int)ed->params[PD_PAR_PROGRAM];
+    if (pd_engine_is_pad_program(prog))
+    {
+        if (engine_pad >= 0 && engine_pad < 16) return engine_pad;
+        if (note >= 84 && note < 100) return note - 84;
+        if (note >= 35 && note <= 81)
+        {
+            const uint8_t (*lk)[2] = ED_GM_LINK[ed_gm_link_table(prog)];
+            int i;
+            for (i = 0; i < 16; i++)
+                if (lk[i][0] == note || lk[i][1] == note) return i;
+        }
+        return -1;   /* GM factory-only voice: no pad owns it */
+    }
+    /* keyboard programs: flash the nearest scale step shown on the keys */
+    {
+        static const int steps[16] = { 0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26 };
+        int rel = note - pd_engine_root_note(prog);
+        int i;
+        for (i = 0; i < 16; i++)
+            if (steps[i] == rel) return i;
+        return -1;
+    }
 }
 
 static void ed_inst_slot_from_kind(int kind, PDDesignSlot *out);
@@ -1164,37 +1315,54 @@ int pd_editor_inst_index_for_pad(PdEditor *ed, int pad)
     return -1;
 }
 
-/* ---- sliders ------------------------------------------------------------------------- */
-
-static float ed_slider_value(float x, float x0, float x1, float mn, float mx, int log_scale)
-{
-    float t = ed_clampf((x - x0) / (x1 - x0 > 0 ? x1 - x0 : 1.0f), 0.0f, 1.0f);
-    if (log_scale && mn > 0) return (float)exp(log((double)mn) + t * (log((double)mx) - log((double)mn)));
-    return mn + t * (mx - mn);
-}
+/* ---- knobs ------------------------------------------------------------------------- */
 
 static int ed_field_log(int field)
 {
     return field == DF_FREQ;
 }
 
-static void ed_slider_drag_to(PdEditor *ed, float lx)
+/* Knob drag: relative vertical drag from the grab point (160 logical px
+   = full range). drag_start_t holds the normalized value at grab. */
+static void ed_knob_drag_to(PdEditor *ed, float ly)
 {
+    float t = ed_clampf(ed->drag_start_t + (ed->drag_start_ly - ly) / 160.0f, 0.0f, 1.0f);
     if (ed->drag_kind == DRAG_SLIDER_PARAM)
     {
         const PdParamDef *d = pd_editor_param(ed->drag_id);
         float v;
         if (!d) return;
-        v = ed_slider_value(lx, ed->drag_track_x0, ed->drag_track_x1, d->min, d->max, 0);
-        v = pd_param_clamp(ed->drag_id, v);
+        v = pd_param_clamp(ed->drag_id, d->min + t * (d->max - d->min));
         ed_host_set(ed, ed->drag_id, v);
     }
     else if (ed->drag_kind == DRAG_SLIDER_FIELD)
     {
         float mn, mx, v;
         pd_editor_field_range(ed, ed->drag_id, &mn, &mx);
-        v = ed_slider_value(lx, ed->drag_track_x0, ed->drag_track_x1, mn, mx, ed_field_log(ed->drag_id));
+        if (ed_field_log(ed->drag_id) && mn > 0.0f)
+            v = (float)exp(log((double)mn) + t * (log((double)mx) - log((double)mn)));
+        else
+            v = mn + t * (mx - mn);
         pd_editor_field_set(ed, ed->drag_id, v);
+    }
+}
+
+static float ed_knob_start_t(PdEditor *ed, int kind, int id)
+{
+    if (kind == DRAG_SLIDER_PARAM)
+    {
+        const PdParamDef *d = pd_editor_param(id);
+        if (!d || d->max <= d->min) return 0.0f;
+        return ed_clampf((ed->params[id] - d->min) / (d->max - d->min), 0.0f, 1.0f);
+    }
+    {
+        float mn, mx, v;
+        pd_editor_field_range(ed, id, &mn, &mx);
+        v = pd_editor_field_get(ed, id);
+        if (ed_field_log(id) && mn > 0.0f && mx > mn)
+            return ed_clampf((float)((log((double)v) - log((double)mn)) / (log((double)mx) - log((double)mn))), 0.0f, 1.0f);
+        if (mx <= mn) return 0.0f;
+        return ed_clampf((v - mn) / (mx - mn), 0.0f, 1.0f);
     }
 }
 
@@ -1517,8 +1685,15 @@ static int ed_dd_items(PdEditor *ed, const char **labels, float *values)
         { ed_copy(buf[n], 64, pd_engine_modal_preset_name(i)); vals[n] = (float)i; }
         break;
     case DD_MEMB_P2:
-        for (i = 0; i < 12 && n < DD_MAX_ITEMS; i++, n++)
-        { ed_copy(buf[n], 64, MEMB_NAMES[i]); vals[n] = (float)i; }
+        if (ed->cur.kind == 15)
+        {
+            /* cuica open/muted (draw shows the same pair) */
+            ed_copy(buf[n], 64, "Muted"); vals[n] = 0.0f; n++;
+            if (n < DD_MAX_ITEMS) { ed_copy(buf[n], 64, "Open"); vals[n] = 1.0f; n++; }
+        }
+        else
+            for (i = 0; i < 12 && n < DD_MAX_ITEMS; i++, n++)
+            { ed_copy(buf[n], 64, MEMB_NAMES[i]); vals[n] = (float)i; }
         break;
     case DD_CYM_P1:
         for (i = 0; i < pd_engine_cym_profile_count() && n < DD_MAX_ITEMS; i++, n++)
@@ -1635,17 +1810,23 @@ static void ed_dd_pick(PdEditor *ed, int idx)
     ed->dd_open = DD_NONE;
 }
 
-static void ed_try_slider(PdEditor *ed, float lx, float ly, float x, float y, float w, float h,
-                          int kind, int id)
+/* Knob hit test: cell rect centered cx, top = knob top, r = knob radius.
+   Double-click resets (perc_dbl: reseed the physical preset instead of
+   the field default, matching the old percussion slider behavior). */
+static void ed_try_knob(PdEditor *ed, float lx, float ly, float cx, float top, float r, float cell_w,
+                        int kind, int id, int perc_dbl)
 {
-    if (!ed_in_rect(lx, ly, x, y, w, h)) return;
+    float cell_h = ed_knob_cell_h(r);
+    if (!ed_in_rect(lx, ly, cx - cell_w * 0.5f, top, cell_w, cell_h)) return;
     {
-        int dbl = (ed->last_click_id == 2000 + id + kind * 100 && ed->tick_count - ed->last_click_tick < 25);
-        ed->last_click_id = 2000 + id + kind * 100;
+        int dbl = (ed->last_click_id == 3000 + id + kind * 100 && ed->tick_count - ed->last_click_tick < 25);
+        ed->last_click_id = 3000 + id + kind * 100;
         ed->last_click_tick = ed->tick_count;
         if (dbl)
         {
-            if (kind == DRAG_SLIDER_PARAM)
+            if (perc_dbl)
+                ed_phys_apply_item(ed);
+            else if (kind == DRAG_SLIDER_PARAM)
             {
                 const PdParamDef *d = pd_editor_param(id);
                 if (d) ed_host_set(ed, id, d->def);
@@ -1657,9 +1838,9 @@ static void ed_try_slider(PdEditor *ed, float lx, float ly, float x, float y, fl
     }
     ed->drag_kind = kind;
     ed->drag_id = id;
-    ed->drag_track_x0 = x + 118;
-    ed->drag_track_x1 = x + w - 56;
-    ed_slider_drag_to(ed, lx);
+    ed->drag_knob = 1;
+    ed->drag_start_ly = ly;
+    ed->drag_start_t = ed_knob_start_t(ed, kind, id);
 }
 
 void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
@@ -1686,6 +1867,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             ed->kb_pad = -1;
         }
         ed->drag_kind = DRAG_NONE;
+        ed->drag_knob = 0;
         return;
     }
     if (button != 1) return;
@@ -1814,45 +1996,64 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         if (ed_in_rect(lx, ly, dx + 140, dy + 50, 440, 28)) { ed_set_focus(ed, TF_PADTITLE); return; }
         /* kind dropdown */
         if (ed_in_rect(lx, ly, dx + 140, dy + 100, 440, 30)) { ed->dd_open = DD_KIND; ed->dd_scroll = 0; return; }
-        /* fields */
-        if (ks->freq_label[0] && ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
-        { ed_try_slider(ed, lx, ly, dx + 140, fy, 440, 28, DRAG_SLIDER_FIELD, DF_FREQ); return; }
-        if (ks->freq_label[0]) fy += 34;
-        if (ks->p1mode == 1 && ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
-        { ed_try_slider(ed, lx, ly, dx + 140, fy, 440, 28, DRAG_SLIDER_FIELD, DF_P1); return; }
+        /* fields: dropdown rows first (full width), then the knob grid */
         if (ks->p1mode == 2 && ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
         { ed->dd_open = ed->cur.kind == 6 ? DD_CYM_P1 : DD_MODAL_P1; return; }
-        if (ks->p1mode) fy += 34;
-        if (ks->p2mode == 1 && ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
-        { ed_try_slider(ed, lx, ly, dx + 140, fy, 440, 28, DRAG_SLIDER_FIELD, DF_P2); return; }
+        if (ks->p1mode == 2) fy += 34;
         if (ks->p2mode == 2 && ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
-        { ed->dd_open = ed->cur.kind == 12 ? DD_MEMB_P2 : DD_PERC_MATERIAL; return; }
-        if (ks->p2mode) fy += 34;
+        { ed->dd_open = DD_MEMB_P2; return; }
+        if (ks->p2mode == 2) fy += 34;
         {
-            static const int af[3] = { DF_PAN, DF_LEVEL, DF_ENS };
-            int i;
-            for (i = 0; i < 3; i++)
+            float grid_top = fy + 12;
+            int ki = 0;
+            float kcx, ktop;
+            if (ks->freq_label[0])
             {
-                if (ed_in_rect(lx, ly, dx + 140, fy, 440, 28))
-                { ed_try_slider(ed, lx, ly, dx + 140, fy, 440, 28, DRAG_SLIDER_FIELD, af[i]); return; }
-                fy += 34;
+                ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                ed_try_knob(ed, lx, ly, kcx, ktop, ED_DZ_KNOB_R, ED_DZ_KNOB_CELL_W, DRAG_SLIDER_FIELD, DF_FREQ, 0);
+                if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
             }
+            if (ks->p1mode == 1)
+            {
+                ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                ed_try_knob(ed, lx, ly, kcx, ktop, ED_DZ_KNOB_R, ED_DZ_KNOB_CELL_W, DRAG_SLIDER_FIELD, DF_P1, 0);
+                if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+            }
+            if (ks->p2mode == 1)
+            {
+                ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                ed_try_knob(ed, lx, ly, kcx, ktop, ED_DZ_KNOB_R, ED_DZ_KNOB_CELL_W, DRAG_SLIDER_FIELD, DF_P2, 0);
+                if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+            }
+            {
+                static const int af[3] = { DF_PAN, DF_LEVEL, DF_ENS };
+                int i;
+                for (i = 0; i < 3; i++)
+                {
+                    ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                    ed_try_knob(ed, lx, ly, kcx, ktop, ED_DZ_KNOB_R, ED_DZ_KNOB_CELL_W, DRAG_SLIDER_FIELD, af[i], 0);
+                    if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+                }
+            }
+            fy = grid_top + (float)((ki + ED_DZ_KNOB_COLS - 1) / ED_DZ_KNOB_COLS) * ed_knob_grid_step(ED_DZ_KNOB_R);
         }
-        /* geometry controls when kind 16 (sliders only; shape/material in Physical Designer) */
+        /* geometry knobs when kind 16 (shape/material in Physical Designer) */
         if (ed->cur.kind == 16)
         {
             static const int gf[8] = { DF_GW, DF_GH, DF_GD, DF_WALL, DF_TENSION, DF_DAMP, DF_STRIKE, DF_WIRES };
             int i;
-            fy += 18;
+            fy += 30;
             for (i = 0; i < 8; i++)
             {
-                if (ed_in_rect(lx, ly, dx + 140, fy, 440, 26))
-                { ed_try_slider(ed, lx, ly, dx + 140, fy, 440, 26, DRAG_SLIDER_FIELD, gf[i]); return; }
-                fy += 30;
+                float kcx, ktop;
+                ed_knob_grid_pos(dx + 16, fy, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, i, &kcx, &ktop);
+                ed_try_knob(ed, lx, ly, kcx, ktop, ED_DZ_KNOB_R, ED_DZ_KNOB_CELL_W, DRAG_SLIDER_FIELD, gf[i], 0);
+                if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
             }
+            fy += 2.0f * ed_knob_grid_step(ED_DZ_KNOB_R);
         }
         /* actions row */
-        fy += 6;
+        fy += 16;
         if (ed_in_rect(lx, ly, dx + 16, fy, 110, 32))
         { ed_audition(ed, ed->sel_pad, 1); ed->pressed_pad = ed->sel_pad; return; }
         if (ed_in_rect(lx, ly, dx + 132, fy, 140, 32)) { ed_set_kind(ed, 0); return; }
@@ -1902,9 +2103,9 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             int count = ed->phys_family == 0 ? PD_DRUM_ITEM_COUNT :
                         ed->phys_family == 2 ? PD_METAL_ITEM_COUNT :
                         ed->phys_family == 1 ? PD_CYM_ITEM_COUNT : PD_PERC_ITEM_COUNT;
-            float ly0 = dy + 128;
+            float ly0 = dy + 92;
             int row = (int)((ly - ly0) / 30.0f);
-            if (ed_in_rect(lx, ly, dx + 16, ly0, 240, 300) && row >= 0)
+            if (ed_in_rect(lx, ly, dx + 16, ly0, 240, 450) && row >= 0)
             {
                 int idx = ed->phys_scroll + row;
                 if (idx >= 0 && idx < count)
@@ -1917,77 +2118,111 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         }
         /* right-hand controls (scrolled column: title, fields, derived, mix) */
         {
-            float fy = dy + 128 - (float)ed->phys_rscroll;
             int fam = ed->phys_family;
-            float top = dy + 128, bot = dy + ED_PD_H - 56;
+            if (ed->phys_rscroll > ed_phys_max_scroll(fam)) ed->phys_rscroll = ed_phys_max_scroll(fam);
+            if (ed->phys_rscroll < 0) ed->phys_rscroll = 0;
+            float fy = dy + 92 - (float)ed->phys_rscroll;
+            float top = dy + 92, bot = dy + ED_PD_H - 56;
+            /* right-column scrollbar: click/drag to jump */
+            if (lx >= dx + ED_PD_W - 20 && lx < dx + ED_PD_W - 6 && ly >= top && ly < bot)
+            {
+                float frac = (ly - top) / (bot - top);
+                int mx = ed_phys_max_scroll(fam);
+                ed->drag_kind = DRAG_PHYS_SCROLL;
+                ed->phys_rscroll = (int)(frac * (float)mx + 0.5f);
+                if (ed->phys_rscroll > mx) ed->phys_rscroll = mx;
+                if (ed->phys_rscroll < 0) ed->phys_rscroll = 0;
+                return;
+            }
             /* pad title field */
-            if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed_set_focus(ed, TF_PADTITLE); return; }
-            fy += 40;
+            if (ed_in_rect(lx, ly, dx + 390, fy, 290, 28) && ly >= top && ly < bot) { ed_set_focus(ed, TF_PADTITLE); return; }
+            fy += 32;
             if (fam == 0 || fam == 2)
             {
                 static const int gf[8] = { DF_GW, DF_GH, DF_GD, DF_WALL, DF_TENSION, DF_DAMP, DF_STRIKE, DF_WIRES };
                 int i;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_SHAPE; ed->dd_scroll = 0; return; }
-                fy += 34;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_MATERIAL; ed->dd_scroll = 0; return; }
-                fy += 34;
-                for (i = 0; i < 8; i++)
+                if (ed_in_rect(lx, ly, dx + 390, fy, 290, 28) && ly >= top && ly < bot) { ed->dd_open = DD_SHAPE; ed->dd_scroll = 0; return; }
+                fy += 32;
+                if (ed_in_rect(lx, ly, dx + 390, fy, 290, 28) && ly >= top && ly < bot) { ed->dd_open = DD_MATERIAL; ed->dd_scroll = 0; return; }
+                fy += 32;
                 {
-                    if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot)
-                    { ed_try_slider(ed, lx, ly, dx + 430, fy, 250, 28, DRAG_SLIDER_FIELD, gf[i]); return; }
-                    fy += 34;
+                    float grid_top = fy + 12;
+                    for (i = 0; i < 8; i++)
+                    {
+                        float kcx, ktop;
+                        ed_knob_grid_pos(dx + 272, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, i, &kcx, &ktop);
+                        if (ly >= top && ly < bot)
+                        {
+                            ed_try_knob(ed, lx, ly, kcx, ktop, ED_PHYS_KNOB_R, ED_PHYS_KNOB_CELL_W, DRAG_SLIDER_FIELD, gf[i], 0);
+                            if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+                        }
+                    }
+                    fy = grid_top + 4.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
             }
             else if (fam == 1)
             {
                 static const int cf[5] = { DF_CYMDIAM, DF_CYMTHICK, DF_CYMBELL, DF_CYMWASH, DF_CYMSTRIKE };
                 int i;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_PROFILE; ed->dd_scroll = 0; return; }
-                fy += 34;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_MATERIAL; ed->dd_scroll = 0; return; }
-                fy += 34;
-                for (i = 0; i < 5; i++)
+                if (ed_in_rect(lx, ly, dx + 390, fy, 290, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_PROFILE; ed->dd_scroll = 0; return; }
+                fy += 32;
+                if (ed_in_rect(lx, ly, dx + 390, fy, 290, 28) && ly >= top && ly < bot) { ed->dd_open = DD_CYM_MATERIAL; ed->dd_scroll = 0; return; }
+                fy += 32;
                 {
-                    if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot)
-                    { ed_try_slider(ed, lx, ly, dx + 430, fy, 250, 28, DRAG_SLIDER_FIELD, cf[i]); return; }
-                    fy += 34;
+                    float grid_top = fy + 12;
+                    for (i = 0; i < 5; i++)
+                    {
+                        float kcx, ktop;
+                        ed_knob_grid_pos(dx + 272, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, i, &kcx, &ktop);
+                        if (ly >= top && ly < bot)
+                        {
+                            ed_try_knob(ed, lx, ly, kcx, ktop, ED_PHYS_KNOB_R, ED_PHYS_KNOB_CELL_W, DRAG_SLIDER_FIELD, cf[i], 0);
+                            if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+                        }
+                    }
+                    fy = grid_top + 3.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
             }
             else
             {
                 static const int pf[3] = { DF_PERCSIZE, DF_PERCDAMP, DF_PERCSTRIKE };
                 int i;
-                if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot) { ed->dd_open = DD_PERC_MATERIAL; ed->dd_scroll = 0; return; }
-                fy += 34;
-                for (i = 0; i < 3; i++)
+                if (ed_in_rect(lx, ly, dx + 390, fy, 290, 28) && ly >= top && ly < bot) { ed->dd_open = DD_PERC_MATERIAL; ed->dd_scroll = 0; return; }
+                fy += 32;
+                /* percussion size/damping/strike map through percLow;
+                   double-click reseeds the preset (perc_dbl) */
                 {
-                    /* percussion size/damping/strike map through percLow */
-                    if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot)
+                    float grid_top = fy + 12;
+                    for (i = 0; i < 3; i++)
                     {
-                        int dbl = (ed->last_click_id == 4000 + pf[i] && ed->tick_count - ed->last_click_tick < 25);
-                        ed->last_click_id = 4000 + pf[i];
-                        ed->last_click_tick = ed->tick_count;
-                        if (dbl) { ed_phys_apply_item(ed); return; }
-                        ed->drag_kind = DRAG_SLIDER_FIELD;
-                        ed->drag_id = pf[i];
-                        ed->drag_track_x0 = dx + 430 + 118;
-                        ed->drag_track_x1 = dx + 430 + 250 - 56;
-                        ed_slider_drag_to(ed, lx);
-                        return;
+                        float kcx, ktop;
+                        ed_knob_grid_pos(dx + 272, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, i, &kcx, &ktop);
+                        if (ly >= top && ly < bot)
+                        {
+                            ed_try_knob(ed, lx, ly, kcx, ktop, ED_PHYS_KNOB_R, ED_PHYS_KNOB_CELL_W, DRAG_SLIDER_FIELD, pf[i], 1);
+                            if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+                        }
                     }
-                    fy += 34;
+                    fy = grid_top + 2.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
             }
-            /* mix sliders (continue the same column) */
+            /* mix knobs (continue the same column, skipping the Derived
+               block exactly as drawn: gap + label + lines + gap + label) */
             {
                 static const int mf[3] = { DF_PAN, DF_LEVEL, DF_ENS };
                 int i;
-                fy += 12;
+                float grid_top;
+                fy += 6 + 18 + ((fam == 3) ? 34 : 74) + 4 + 18 + 44;
+                grid_top = fy + 12;
                 for (i = 0; i < 3; i++)
                 {
-                    if (ed_in_rect(lx, ly, dx + 430, fy, 250, 28) && ly >= top && ly < bot)
-                    { ed_try_slider(ed, lx, ly, dx + 430, fy, 250, 28, DRAG_SLIDER_FIELD, mf[i]); return; }
-                    fy += 34;
+                    float kcx, ktop;
+                    ed_knob_grid_pos(dx + 272, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, i, &kcx, &ktop);
+                    if (ly >= top && ly < bot)
+                    {
+                        ed_try_knob(ed, lx, ly, kcx, ktop, ED_PHYS_KNOB_R, ED_PHYS_KNOB_CELL_W, DRAG_SLIDER_FIELD, mf[i], 0);
+                        if (ed->drag_kind == DRAG_SLIDER_FIELD) return;
+                    }
                 }
             }
         }
@@ -2046,39 +2281,41 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
 
     if (ed->tab == TAB_PRESETS)
     {
-        int prog = (int)ed->params[PD_PAR_PROGRAM];
-        int i;
-        /* three groups, laid out as rows of buttons */
-        static const int groups[3] = { 0, 1, 2 };
+        static const int ids[3][8] = { {0,1,2,-1,-1,-1,-1,-1}, {3,4,5,6,7,16,-1,-1}, {8,9,10,11,12,13,14,15} };
         float gy = ED_PRE_Y;
-        (void)groups;
+        int g, i;
+        for (g = 0; g < 3; g++)
         {
-            int ids[3][8] = { {0,1,2,-1,-1,-1,-1,-1}, {3,4,5,6,7,16,-1,-1}, {8,9,10,11,12,13,14,15} };
-            static const char *const gname[3] = { "DRUM KITS", "PERCUSSION", "TUNED" };
-            int g;
-            for (g = 0; g < 3; g++)
+            float bx = 12;
+            float by = gy + 22;
+            for (i = 0; i < 8; i++)
             {
-                float bx = 12;
-                float by = gy + 22;
-                for (i = 0; i < 8; i++)
+                int id = ids[g][i];
+                float bw;
+                if (id < 0) break;
+                bw = 60 + (float)ed_len(pd_engine_program_name(id)) * 7.0f;
+                if (bx + bw > 868) { bx = 12; by += 38; }
+                if (ed_in_rect(lx, ly, bx, by, bw, ED_PRE_BTN_H))
                 {
-                    int id = ids[g][i];
-                    float bw;
-                    if (id < 0) break;
-                    bw = 60 + (float)ed_len(pd_engine_program_name(id)) * 7.0f;
-                    if (bx + bw > 868) { bx = 12; by += 38; }
-                    if (ed_in_rect(lx, ly, bx, by, bw, ED_PRE_BTN_H))
-                    {
-                        pd_editor_set_program(ed, id);
-                        return;
-                    }
-                    bx += bw + 8;
+                    pd_editor_set_program(ed, id);
+                    return;
                 }
-                gy = by + 38;
+                bx += bw + 8;
             }
-            (void)gname;
+            /* imported user presets in this category (blue buttons) */
+            for (i = 0; i < ed->user_count; i++)
+            {
+                float bw, x0;
+                if (ed->user_presets[i].category != g) continue;
+                bw = 60 + (float)ed_len(ed->user_presets[i].name) * 7.0f + 24.0f;
+                if (bx + bw > 868) { bx = 12; by += 38; }
+                x0 = bx + bw - 24.0f;
+                if (ed_in_rect(lx, ly, x0, by, 24, ED_PRE_BTN_H)) { pd_editor_user_remove(ed, i); return; }
+                if (ed_in_rect(lx, ly, bx, by, bw - 24.0f, ED_PRE_BTN_H)) { pd_editor_user_apply(ed, i); return; }
+                bx += bw + 8;
+            }
+            gy = by + 38;
         }
-        (void)prog;
         return;
     }
 
@@ -2121,7 +2358,7 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         {
             /* keyboard programs: two octaves from the root note */
             int root = pd_engine_root_note(prog);
-            float kx0 = 12, ky0 = 200, kw = 856, kh = 140;
+            float kx0 = 12, ky0 = 212, kw = 856, kh = 140;
             float white_w;
             int k, wi = 0;
             static const int blackset[12] = { 0,1,0,1,0,0,1,0,1,0,1,0 };
@@ -2196,18 +2433,19 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
             for (s = 0; s < 3; s++)
             {
                 int id = cards[c][s];
-                float sy;
+                float ccx = cx + ED_FX_KNOB_CX0 + (float)s * ED_FX_KNOB_CELL_W;
+                float ctop = cy + ED_FX_KNOB_TOP;
                 if (id < 0) break;
-                sy = cy + 34 + s * ED_FX_SLIDER_ROW;
                 if (id == PD_PAR_OCTAVE)
                 {
-                    if (ed_in_rect(lx, ly, cx + 118, sy, 34, 22))
+                    float by = ctop + ED_FX_KNOB_R - 12.0f;
+                    if (ed_in_rect(lx, ly, ccx - 32, by, 30, 24))
                     { ed_host_set(ed, PD_PAR_OCTAVE, pd_param_clamp(PD_PAR_OCTAVE, ed->params[PD_PAR_OCTAVE] - 1)); return; }
-                    if (ed_in_rect(lx, ly, cx + 152, sy, 34, 22))
+                    if (ed_in_rect(lx, ly, ccx + 2, by, 30, 24))
                     { ed_host_set(ed, PD_PAR_OCTAVE, pd_param_clamp(PD_PAR_OCTAVE, ed->params[PD_PAR_OCTAVE] + 1)); return; }
                     continue;
                 }
-                ed_try_slider(ed, lx, ly, cx, sy, ED_FX_CARD_W, ED_FX_SLIDER_ROW - 4, DRAG_SLIDER_PARAM, id);
+                ed_try_knob(ed, lx, ly, ccx, ctop, ED_FX_KNOB_R, ED_FX_KNOB_CELL_W, DRAG_SLIDER_PARAM, id, 0);
                 if (ed->drag_kind == DRAG_SLIDER_PARAM) return;
             }
         }
@@ -2221,10 +2459,22 @@ void pd_editor_motion(PdEditor *ed, int px, int py)
     if (!ed) return;
     ed->mouse_x = px;
     ed->mouse_y = py;
-    if (ed->drag_kind == DRAG_SLIDER_PARAM || ed->drag_kind == DRAG_SLIDER_FIELD)
+    if (ed->drag_kind == DRAG_PHYS_SCROLL && ed->dialog == DLG_PHYS)
     {
-        lx = pd_editor_to_logical_x(ed, px);
-        ed_slider_drag_to(ed, lx);
+        float ly2 = pd_editor_to_logical_y(ed, py);
+        float top2 = ED_PD_Y + 92, bot2 = ED_PD_Y + ED_PD_H - 56;
+        int mx = ed_phys_max_scroll(ed->phys_family);
+        float frac = bot2 > top2 ? (ly2 - top2) / (bot2 - top2) : 0.0f;
+        if (frac < 0.0f) frac = 0.0f;
+        if (frac > 1.0f) frac = 1.0f;
+        ed->phys_rscroll = (int)(frac * (float)mx + 0.5f);
+        return;
+    }
+    if (ed->drag_knob &&
+        (ed->drag_kind == DRAG_SLIDER_PARAM || ed->drag_kind == DRAG_SLIDER_FIELD))
+    {
+        ed_knob_drag_to(ed, pd_editor_to_logical_y(ed, py));
+        (void)lx;
     }
 }
 
@@ -2246,21 +2496,21 @@ void pd_editor_scroll(PdEditor *ed, int px, int py, int delta_lines)
         }
         return;
     }
-    if (ed->dialog == DLG_PHYS && ed_in_rect(lx, ly, ED_PD_X + 16, ED_PD_Y + 128, 240, 300))
+    if (ed->dialog == DLG_PHYS && ed_in_rect(lx, ly, ED_PD_X + 16, ED_PD_Y + 92, 240, 450))
     {
         int count = ed->phys_family == 0 ? PD_DRUM_ITEM_COUNT :
                     ed->phys_family == 2 ? PD_METAL_ITEM_COUNT :
                     ed->phys_family == 1 ? PD_CYM_ITEM_COUNT : PD_PERC_ITEM_COUNT;
         ed->phys_scroll -= delta_lines;
         if (ed->phys_scroll < 0) ed->phys_scroll = 0;
-        if (ed->phys_scroll > count - 10) ed->phys_scroll = count - 10 > 0 ? count - 10 : 0;
+        if (ed->phys_scroll > count - 15) ed->phys_scroll = count - 15 > 0 ? count - 15 : 0;
         return;
     }
-    if (ed->dialog == DLG_PHYS && ed_in_rect(lx, ly, ED_PD_X + 262, ED_PD_Y + 118, ED_PD_W - 270, ED_PD_H - 174))
+    if (ed->dialog == DLG_PHYS && ed_in_rect(lx, ly, ED_PD_X + 262, ED_PD_Y + 86, ED_PD_W - 270, ED_PD_H - 142))
     {
         ed->phys_rscroll -= delta_lines * 34;
         if (ed->phys_rscroll < 0) ed->phys_rscroll = 0;
-        if (ed->phys_rscroll > 420) ed->phys_rscroll = 420;
+        if (ed->phys_rscroll > ed_phys_max_scroll(ed->phys_family)) ed->phys_rscroll = ed_phys_max_scroll(ed->phys_family);
         return;
     }
     if (ed->dd_open != DD_NONE)
@@ -2281,9 +2531,20 @@ void pd_editor_scroll(PdEditor *ed, int px, int py, int delta_lines)
     }
 }
 
+/* Printable keys while a text field is focused are characters, never
+   pad/keyboard playing: backends deliver them via pd_editor_char.
+   Returning early here prevents raw VK/keysym codes (e.g. 'A'=65,
+   lowercased to 'a') from falling through to the pad-play matcher
+   below, which turned letters into digits ("1234qwerasdfzxcv"). */
+static int ed_is_printable_key(int code)
+{
+    return (code >= 32 && code < 127 && code != 127);
+}
+
 void pd_editor_key(PdEditor *ed, int code, int down)
 {
     if (!ed) return;
+    if (ed->focus != TF_NONE && ed_is_printable_key(code)) return;
     if (code >= 'A' && code <= 'Z') code += 32;
     if (ed->focus != TF_NONE)
     {
@@ -2321,12 +2582,20 @@ void pd_editor_key(PdEditor *ed, int code, int down)
                 if (ed->focus == TF_FBDIR) ed_fb_rebuild(ed);
                 /* live-commit deletions too */
                 if (ed->focus == TF_PATCHNAME)
+                {
                     pd_instance_set_patch_name(ed->inst, ed->patch_name_buf);
+                    ed_user_capture(ed);
+                }
                 else if (ed->focus == TF_PADNAME || ed->focus == TF_PADTITLE)
                     pd_instance_set_pad_name(ed->inst, ed->sel_pad, ed->pad_title_buf);
             }
             return;
         }
+        return;
+    }
+    if (code == PD_KEY_DELETE && down && ed->tab == TAB_PRESETS && ed->user_active >= 0)
+    {
+        pd_editor_user_remove(ed, ed->user_active);
         return;
     }
     if (code == 27 && down)
@@ -2434,11 +2703,14 @@ int pd_editor_map_vst3_key(int key_char, int key_code, int *is_char)
     if (key_char == 127) return 8;              /* DEL char = Backspace on macOS-style hosts */
     if (key_char >= 32 && key_char < 0x800) { *is_char = 1; return key_char; }
 
-    /* Steinberg ASCII virtual codes: '0'-'9','A'-'Z' at 128 + (c-'0') */
+    /* Steinberg ASCII virtual codes: '0'-'9','A'-'Z' at 128 + (c-'0').
+       These are unshifted key identities (no shift/layout applied), so
+       they are NOT characters: return them as plain keys and let the
+       editor match them (pad playing), never insert them as text. */
     if (key_code >= 128)
     {
         int c = key_code - 128 + '0';
-        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) { *is_char = 1; return c; }
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) return c;
         return -1;
     }
 
@@ -2469,7 +2741,7 @@ int pd_editor_map_vst3_key(int key_char, int key_code, int *is_char)
     {
         if ((key_code >= '0' && key_code <= '9') || (key_code >= 'A' && key_code <= 'Z'))
         {
-            *is_char = 1;
+            /* raw VK identity without shift state: not a character */
             return key_code;
         }
         switch (key_code)
@@ -2499,6 +2771,23 @@ int pd_editor_tick(PdEditor *ed)
     int i, need = 0;
     if (!ed) return 0;
     ed->tick_count++;
+    /* incoming MIDI (host notes): flash the pad it plays */
+    {
+        unsigned cur = pd_instance_noteon_count(ed->inst);
+        unsigned seq;
+        for (seq = ed->midi_seen + 1; seq <= cur; seq++)
+        {
+            int note = -1, pad = -1, fp;
+            if (!pd_instance_noteon_get(ed->inst, seq, &note, &pad)) continue;
+            fp = ed_midi_flash_pad(ed, note, pad);
+            if (fp >= 0 && fp < 16)
+            {
+                ed->flash[fp] = 12;
+                need = 1;
+            }
+        }
+        ed->midi_seen = cur;
+    }
     for (i = 0; i < 16; i++)
         if (ed->flash[i] > 0) { ed->flash[i]--; need = 1; }
     if (ed->focus != TF_NONE && (ed->tick_count % 16) == 0) need = 1;

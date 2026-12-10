@@ -293,8 +293,17 @@ void pd_instance_set_param(PdInstance *inst, int id, double value)
     if (id == PD_PAR_PROGRAM)
     {
         pd_engine_set_program(inst->engine, (int)v);
+        /* Designed slots are per-program and are restored by the
+           editor when switching (factory = cleared, blue = its own
+           slots). Mirror them now so capture matches the engine. */
         inst->patch.program = (int)v;
         pd_refresh_mirror_slots_locked(inst);
+        /* Pad names follow the program: factory names, cleared titles. */
+        {
+            int pad;
+            for (pad = 0; pad < PD_PATCH_SLOTS; pad++)
+                inst->patch.padNames[pad][0] = 0;
+        }
         pd_refresh_staging_locked(inst);
         inst->dirty = 1;
     }
@@ -656,6 +665,26 @@ void pd_instance_set_pad_name(PdInstance *inst, int pad, const char *name)
     }
     inst->dirty = 1;
     pd_unlock(inst);
+}
+
+unsigned pd_instance_noteon_count(PdInstance *inst)
+{
+    unsigned c = 0;
+    if (!inst) return 0;
+    pd_lock(inst);
+    c = pd_engine_noteon_count(inst->engine);
+    pd_unlock(inst);
+    return c;
+}
+
+int pd_instance_noteon_get(PdInstance *inst, unsigned seq, int *note_out, int *pad_out)
+{
+    int ok = 0;
+    if (!inst) return 0;
+    pd_lock(inst);
+    ok = pd_engine_noteon_get(inst->engine, seq, note_out, pad_out);
+    pd_unlock(inst);
+    return ok;
 }
 
 /* ---- designer slots ------------------------------------------------------------ */

@@ -27,6 +27,8 @@ void pd_engine_note_off(PDEngine *e, int note) { physical_drummer_note_off(e, no
 void pd_engine_all_off(PDEngine *e) { physical_drummer_all_off(e); }
 void pd_engine_render(PDEngine *e, float *outL, float *outR, int frames) { physical_drummer_render(e, outL, outR, frames); }
 int  pd_engine_voices(const PDEngine *e) { return physical_drummer_voices(e); }
+unsigned pd_engine_noteon_count(const PDEngine *e) { return physical_drummer_noteon_count(e); }
+int  pd_engine_noteon_get(const PDEngine *e, unsigned seq, int *n, int *p) { return physical_drummer_noteon_get(e, seq, n, p); }
 
 void pd_engine_design_set(PDEngine *e, int program, int pad, int kind, float freq,
                           float p1, float p2, float pan, float level)

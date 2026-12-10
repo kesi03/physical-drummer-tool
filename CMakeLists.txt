@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(PhysicalDrummer VERSION 1.0.5 LANGUAGES C)
+project(PhysicalDrummer VERSION 1.0.6 LANGUAGES C)
 
 # Single source of truth for the release version: generated header,
 # fed into the plugin descriptor, bundle metadata and packaging.
@@ -42,6 +42,17 @@ set_target_properties(pd_core PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 add_executable(pdtool tools/pdtool.c)
 target_link_libraries(pdtool PRIVATE pd_core)
 
+# ---------------------------------------------------------------------------
+# Raylib: offscreen editor renderer (src/gui/pd_raylib.c draws into a
+# RenderTexture; the native CPLUG backends still own the host window).
+# Vendored under third_party/raylib (upstream 5.5, see its LICENSE).
+# ---------------------------------------------------------------------------
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+set(WITH_PIC ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/raylib)
+
 if(PD_BUILD_TESTS)
   enable_testing()
   add_executable(test_patch tests/test_patch.c)
@@ -59,13 +70,21 @@ if(PD_BUILD_TESTS)
   add_test(NAME engine COMMAND test_engine)
 
   # editor input path: click text fields, type, copy-preset dialog
-  add_executable(test_editor tests/test_editor.c src/pd_editor.c src/pd_editor_draw.c)
+  add_executable(test_editor tests/test_editor.c src/pd_editor.c src/pd_editor_draw.c src/gui/pd_raylib.c)
   target_include_directories(test_editor PRIVATE src "${CMAKE_BINARY_DIR}")
-  target_link_libraries(test_editor PRIVATE pd_core)
+  target_link_libraries(test_editor PRIVATE pd_core raylib)
   if(UNIX)
     target_link_libraries(test_editor PRIVATE m)
   endif()
   add_test(NAME editor COMMAND test_editor)
+
+  # screenshot QA harness: renders one editor frame to PNG (dev tool)
+  add_executable(pd_shot tools/pd_shot.c src/pd_editor.c src/pd_editor_draw.c src/gui/pd_raylib.c)
+  target_include_directories(pd_shot PRIVATE src "${CMAKE_BINARY_DIR}")
+  target_link_libraries(pd_shot PRIVATE pd_core raylib)
+  if(UNIX)
+    target_link_libraries(pd_shot PRIVATE m)
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -89,6 +108,7 @@ if(PD_BUILD_PLUGIN)
     src/plugin.c
     src/pd_editor.c
     src/pd_editor_draw.c
+    src/gui/pd_raylib.c
     ${PD_GUI_SRC}
     third_party/cplug/cplug_clap.c
     third_party/cplug/cplug_vst3.c)
@@ -96,7 +116,7 @@ if(PD_BUILD_PLUGIN)
     src
     "${CMAKE_BINARY_DIR}"
     third_party/cplug)
-  target_link_libraries(physical_drummer_plugin PRIVATE pd_core)
+  target_link_libraries(physical_drummer_plugin PRIVATE pd_core raylib)
   set_target_properties(physical_drummer_plugin PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON
     LIBRARY_OUTPUT_DIRECTORY "${PD_DIST_DIR}"

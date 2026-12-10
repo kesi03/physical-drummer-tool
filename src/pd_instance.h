@@ -57,6 +57,11 @@ void pd_instance_set_pad_name(PdInstance *inst, int pad, const char *name);
    exported/saved as a distinct patch). Category -1 keeps the current. */
 void pd_instance_copy_preset(PdInstance *inst, const char *new_name, int category);
 
+/* Recent MIDI note-ons for the editor's pad flash. seq is the counter
+   value to read; returns 1 + fills when available. */
+unsigned pd_instance_noteon_count(PdInstance *inst);
+int  pd_instance_noteon_get(PdInstance *inst, unsigned seq, int *note_out, int *pad_out);
+
 /* Drum Designer slots for one program (editor path). */
 void pd_instance_design_set_slot(PdInstance *inst, int program, int pad, const PDDesignSlot *slot);
 int  pd_instance_design_get_slot(PdInstance *inst, int program, int pad, PDDesignSlot *out);

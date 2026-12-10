@@ -37,6 +37,11 @@ void physical_drummer_note_off(PDEngine *e, int note);
 void physical_drummer_all_off(PDEngine *e);
 void physical_drummer_render(PDEngine *e, float *outL, float *outR, int frames);
 int  physical_drummer_voices(const PDEngine *e);
+/* Recent note-ons for the editor's pad flash: a monotonic counter plus the
+   last few (note, pad) pairs that actually started a voice. pad is -1 for
+   pad-less playing (GM factory / keyboard programs). */
+unsigned physical_drummer_noteon_count(const PDEngine *e);
+int  physical_drummer_noteon_get(const PDEngine *e, unsigned seq, int *note_out, int *pad_out);
 
 /* Drum Designer: replace the factory instrument on one pad of a pad program (0..6).
    kind 0 restores the factory sound. The design also answers the General MIDI notes linked to that pad. */

@@ -3,6 +3,8 @@ build-*/
 build_*/
 out/
 dist/
+user_test_preset.pd
+*.pd.tmp
 *.pdb
 *.ilk
 *.exp

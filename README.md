@@ -85,7 +85,9 @@ Platform notes:
 - **macOS** — `cmake -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"` for a
   universal binary. Output: `Physical Drummer.clap` / `.vst3` bundles.
   Unsigned locally (see packaging notes).
-- **Linux** — needs X11 development files (`libx11-dev`). Output:
+- **Linux** — needs X11 development files (`libx11-dev libxrandr-dev
+  libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev`, for the
+  vendored Raylib/GLFW offscreen renderer). Output:
   `.clap` file and the `.vst3` bundle.
 
 Options: `-DPD_BUILD_PLUGIN=OFF` (core + pdtool + tests only),
@@ -119,11 +121,14 @@ produces the zip).
 | `src/pd_engine.{c,h}` | Engine instance wrapper + factory/GM tables |
 | `src/pd_instance.{c,h}` | Plugin instance: parameters, patch apply/capture, processing |
 | `src/pd_params.{c,h}` | Parameter table (mirrors the firmware's) |
-| `src/pd_editor*.{c,h}` | Software-rendered editor (framebuffer + bitmap font) |
+| `src/pd_editor*.{c,h}` | Editor (Raylib offscreen rendering, software-rasterizer fallback; knobs, 3D pads) |
 | `src/gui/gui_{win,macos,linux}.c` | Platform window backends (Win32 / Cocoa-via-runtime / X11) |
+| `src/gui/pd_raylib.{c,h}` | Offscreen Raylib renderer (hidden window + RenderTexture readback) |
 | `src/plugin.c` | CPLUG plugin-side API (parameters, process, state) |
 | `third_party/cplug/` | CPLUG wrappers + CLAP/VST3 C API headers (vendored) |
+| `third_party/raylib/` | Raylib 5.5 editor renderer (vendored, zlib license) |
 | `tools/pdtool.c` | CLI patch utility |
+| `tools/pd_shot.c` | Screenshot QA harness: renders one editor frame to PNG |
 | `tests/` | Patch roundtrips, engine, CLAP + VST3 host smoke tests |
 
 ## Tests
@@ -139,4 +144,5 @@ minimal VST3 host (factory, component + controller creation, bus counts).
 Apache-2.0 (see `LICENSE`), matching the firmware app the DSP came
 from. CPLUG is public domain; its bundled VST3 C API carries the
 Steinberg VST3 SDK license — both notices are in
-`third_party/cplug/LICENSE` and `NOTICE`.
+`third_party/cplug/LICENSE` and `NOTICE`. Raylib is zlib-licensed
+(`third_party/raylib/LICENSE`).

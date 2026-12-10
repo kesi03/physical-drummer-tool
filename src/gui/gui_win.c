@@ -133,6 +133,12 @@ static LRESULT CALLBACK pd_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int down = msg == WM_KEYDOWN;
         int code = -1;
         if (!gui) break;
+        /* Letters/digits while editing are characters (WM_CHAR carries
+           the shifted codepoint); feeding raw VK codes here made the
+           editor's pad-play matcher turn 'A' into pad 1 ('1'), etc. */
+        if (pd_editor_has_text_focus(gui->common.ed) &&
+            ((wp >= '0' && wp <= '9') || (wp >= 'A' && wp <= 'Z') || wp == VK_SPACE))
+            break;
         switch (wp)
         {
         case VK_BACK: code = 8; break;

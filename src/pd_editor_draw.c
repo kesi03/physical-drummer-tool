@@ -12,6 +12,7 @@
 #include "pd_editor_internal.h"
 #include "pd_phys_presets.h"
 #include "gui/pd_font.h"
+#include "gui/pd_raylib.h"
 
 #define COL(r, g, b) pd_rgb(r, g, b)
 static const uint32_t C_BG       = 0xFF17191D;
@@ -24,10 +25,10 @@ static const uint32_t C_FAINT    = 0xFF68727F;
 static const uint32_t C_ACCENT   = 0xFFE08A2E;
 static const uint32_t C_ACCENT_BG= 0xFF4A3820;
 static const uint32_t C_TRACK    = 0xFF363D47;
-static const uint32_t C_PAD      = 0xFF2B3038;
-static const uint32_t C_PAD_SEL  = 0xFF454032;
 static const uint32_t C_BTN      = 0xFF303742;
 static const uint32_t C_BTN_HOV  = 0xFF3B4452;
+static const uint32_t C_USER     = 0xFF2E6BD4;   /* imported preset blue */
+static const uint32_t C_USER_HOV = 0xFF4A84E8;
 static const uint32_t C_WHITE    = 0xFFFFFFFF;
 
 /* palette fixups (kept as literals to avoid overload) */
@@ -44,9 +45,20 @@ uint32_t pd_rgba(int r, int g, int b, int a)
     return ((uint32_t)(a & 255) << 24) | ((uint32_t)(r & 255) << 16) | ((uint32_t)(g & 255) << 8) | (uint32_t)(b & 255);
 }
 
+/* Text-measure state for the active renderer (set per-draw). */
+static int g_rl_text;
+static float g_rl_sx = 1.0f, g_rl_sy = 1.0f;
+
 void pd_fb_blend_pixel(PdFB *fb, int x, int y, uint32_t color, float alpha)
 {
     uint32_t dst, r, g, b, sr, sg, sb;
+    if (fb->raylib)
+    {
+        Color c = pd_raylib_color(color);
+        c.a = (unsigned char)(c.a * (alpha > 1.0f ? 1.0f : alpha));
+        if (x >= 0 && y >= 0 && x < fb->w && y < fb->h) DrawPixel(x, y, c);
+        return;
+    }
     if (x < 0 || y < 0 || x >= fb->w || y >= fb->h || alpha <= 0.0f) return;
     if (alpha > 1.0f) alpha = 1.0f;
     dst = fb->px[y * fb->w + x];
@@ -71,6 +83,12 @@ static void fb_fill_px(PdFB *fb, int x0, int y0, int x1, int y1, uint32_t color)
 
 void pd_fb_fill(PdFB *fb, PdRect r, uint32_t color)
 {
+    if (fb->raylib)
+    {
+        DrawRectangleRec((Rectangle){ r.x * fb->sx, r.y * fb->sy, r.w * fb->sx, r.h * fb->sy },
+                         pd_raylib_color(color));
+        return;
+    }
     fb_fill_px(fb,
         (int)floorf(r.x * fb->sx), (int)floorf(r.y * fb->sy),
         (int)ceilf((r.x + r.w) * fb->sx), (int)ceilf((r.y + r.h) * fb->sy),
@@ -131,13 +149,33 @@ static void fb_round_common(PdFB *fb, PdRect r, float rad, float border_w, uint3
     }
 }
 
+static float rl_roundness(PdRect r, float rad)
+{
+    float mn = r.w < r.h ? r.w : r.h;
+    float rn = mn > 0.0f ? rad / mn : 0.0f;
+    return rn > 0.5f ? 0.5f : (rn < 0.0f ? 0.0f : rn);
+}
+
 void pd_fb_fill_round(PdFB *fb, PdRect r, float rad, uint32_t color)
 {
+    if (fb->raylib)
+    {
+        DrawRectangleRounded((Rectangle){ r.x * fb->sx, r.y * fb->sy, r.w * fb->sx, r.h * fb->sy },
+                             rl_roundness(r, rad), 12, pd_raylib_color(color));
+        return;
+    }
     fb_round_common(fb, r, rad, 0, color, 0);
 }
 
 void pd_fb_border_round(PdFB *fb, PdRect r, float rad, float width, uint32_t color)
 {
+    if (fb->raylib)
+    {
+        DrawRectangleRoundedLinesEx((Rectangle){ r.x * fb->sx, r.y * fb->sy, r.w * fb->sx, r.h * fb->sy },
+                                    rl_roundness(r, rad), 12, width * (fb->sx + fb->sy) * 0.5f,
+                                    pd_raylib_color(color));
+        return;
+    }
     fb_round_common(fb, r, rad, width, color, 1);
 }
 
@@ -148,6 +186,234 @@ void pd_fb_border(PdFB *fb, PdRect r, float width, uint32_t color)
     pd_fb_fill(fb, (PdRect){ r.x, r.y + r.h - w, r.w, w }, color);
     pd_fb_fill(fb, (PdRect){ r.x, r.y, w, r.h }, color);
     pd_fb_fill(fb, (PdRect){ r.x + r.w - w, r.y, w, r.h }, color);
+}
+
+/* ---- shape primitives (knobs, 3D pads) --------------------------------------- */
+
+static uint32_t lerp_color(uint32_t a, uint32_t b, float t)
+{
+    int aa, ar, ag, ab, ba, br, bg, bb;
+    if (t <= 0.0f) return a;
+    if (t >= 1.0f) return b;
+    aa = (int)((a >> 24) & 255); ar = (int)((a >> 16) & 255); ag = (int)((a >> 8) & 255); ab = (int)(a & 255);
+    ba = (int)((b >> 24) & 255); br = (int)((b >> 16) & 255); bg = (int)((b >> 8) & 255); bb = (int)(b & 255);
+    return ((uint32_t)(aa + (ba - aa) * t + 0.5f) << 24) |
+           ((uint32_t)(ar + (br - ar) * t + 0.5f) << 16) |
+           ((uint32_t)(ag + (bg - ag) * t + 0.5f) << 8) |
+           (uint32_t)(ab + (bb - ab) * t + 0.5f);
+}
+
+/* Stamp one framebuffer pixel, honoring the color's alpha (software). */
+static void fb_stamp(PdFB *fb, int x, int y, uint32_t color)
+{
+    float a = (float)((color >> 24) & 255) / 255.0f;
+    if (a >= 0.999f)
+    {
+        if (x >= 0 && y >= 0 && x < fb->w && y < fb->h)
+            fb->px[y * fb->w + x] = 0xFF000000u | (color & 0x00FFFFFFu);
+    }
+    else if (a > 0.0f)
+        pd_fb_blend_pixel(fb, x, y, color, a);
+}
+
+void pd_fb_circle(PdFB *fb, float cx, float cy, float r, uint32_t color)
+{
+    float avg = (fb->sx + fb->sy) * 0.5f;
+    int x0, x1, y0, y1, x, y;
+    if (fb->raylib)
+    {
+        DrawCircleV((Vector2){ cx * fb->sx, cy * fb->sy }, r * avg, pd_raylib_color(color));
+        return;
+    }
+    x0 = (int)floorf((cx - r) * fb->sx); x1 = (int)ceilf((cx + r) * fb->sx);
+    y0 = (int)floorf((cy - r) * fb->sy); y1 = (int)ceilf((cy + r) * fb->sy);
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+        {
+            float lx = (x + 0.5f) / fb->sx - cx;
+            float ly = (y + 0.5f) / fb->sy - cy;
+            if (lx * lx + ly * ly <= r * r) fb_stamp(fb, x, y, color);
+        }
+}
+
+void pd_fb_ring(PdFB *fb, float cx, float cy, float r, float width, uint32_t color)
+{
+    float avg = (fb->sx + fb->sy) * 0.5f;
+    float ro = r + width * 0.5f, ri = r - width * 0.5f;
+    int x0, x1, y0, y1, x, y;
+    if (fb->raylib)
+    {
+        DrawRing((Vector2){ cx * fb->sx, cy * fb->sy }, ri * avg, ro * avg, 0.0f, 360.0f, 48,
+                 pd_raylib_color(color));
+        return;
+    }
+    if (ri < 0.0f) ri = 0.0f;
+    x0 = (int)floorf((cx - ro) * fb->sx); x1 = (int)ceilf((cx + ro) * fb->sx);
+    y0 = (int)floorf((cy - ro) * fb->sy); y1 = (int)ceilf((cy + ro) * fb->sy);
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+        {
+            float lx = (x + 0.5f) / fb->sx - cx;
+            float ly = (y + 0.5f) / fb->sy - cy;
+            float d2 = lx * lx + ly * ly;
+            if (d2 >= ri * ri && d2 <= ro * ro) fb_stamp(fb, x, y, color);
+        }
+}
+
+/* Annulus sector; angles are screen-clockwise degrees (0 = +x, 90 = +y),
+   sweep a0..a1 with a1 > a0 (a1-a0 <= 360). Degenerate r0=0 draws a pie. */
+void pd_fb_sector(PdFB *fb, float cx, float cy, float r0, float r1, float a0, float a1, uint32_t color)
+{
+    float avg = (fb->sx + fb->sy) * 0.5f;
+    float sweep = a1 - a0;
+    int x0, x1, y0, y1, x, y;
+    if (fb->raylib)
+    {
+        if (r0 <= 0.001f)
+            DrawCircleSector((Vector2){ cx * fb->sx, cy * fb->sy }, r1 * avg, a0, a1, 48,
+                             pd_raylib_color(color));
+        else
+            DrawRing((Vector2){ cx * fb->sx, cy * fb->sy }, r0 * avg, r1 * avg, a0, a1, 48,
+                     pd_raylib_color(color));
+        return;
+    }
+    if (sweep <= 0.0f || r1 <= 0.0f) return;
+    x0 = (int)floorf((cx - r1) * fb->sx); x1 = (int)ceilf((cx + r1) * fb->sx);
+    y0 = (int)floorf((cy - r1) * fb->sy); y1 = (int)ceilf((cy + r1) * fb->sy);
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+        {
+            float lx = (x + 0.5f) / fb->sx - cx;
+            float ly = (y + 0.5f) / fb->sy - cy;
+            float d2 = lx * lx + ly * ly;
+            float ang, rel;
+            if (d2 < r0 * r0 || d2 > r1 * r1) continue;
+            ang = atan2f(ly, lx) * 57.29577951308232f;
+            rel = fmodf(ang - a0, 360.0f);
+            if (rel < 0.0f) rel += 360.0f;
+            if (rel <= sweep) fb_stamp(fb, x, y, color);
+        }
+}
+
+void pd_fb_line(PdFB *fb, float x1, float y1, float x2, float y2, float width, uint32_t color)
+{
+    float avg = (fb->sx + fb->sy) * 0.5f;
+    float dx = x2 - x1, dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    int n, i;
+    if (fb->raylib)
+    {
+        DrawLineEx((Vector2){ x1 * fb->sx, y1 * fb->sy }, (Vector2){ x2 * fb->sx, y2 * fb->sy },
+                   width * avg, pd_raylib_color(color));
+        return;
+    }
+    n = (int)ceilf(len * avg * 2.0f);
+    if (n < 1) n = 1;
+    for (i = 0; i <= n; i++)
+    {
+        float t = (float)i / (float)n;
+        pd_fb_circle(fb, x1 + dx * t, y1 + dy * t, width * 0.5f, color);
+    }
+}
+
+void pd_fb_fill_round_gradient(PdFB *fb, PdRect r, float rad, uint32_t top, uint32_t bottom)
+{
+    float R = rad;
+    if (R > r.w * 0.5f) R = r.w * 0.5f;
+    if (R > r.h * 0.5f) R = r.h * 0.5f;
+    if (R < 0.0f) R = 0.0f;
+    if (fb->raylib)
+    {
+        int iy0 = (int)floorf(r.y * fb->sy), iy1 = (int)ceilf((r.y + r.h) * fb->sy);
+        int iy;
+        for (iy = iy0; iy < iy1; iy++)
+        {
+            float ly = (iy + 0.5f) / fb->sy;
+            float t = r.h > 0.0f ? (ly - r.y) / r.h : 0.0f;
+            float inset = 0.0f;
+            int ix0, ix1;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            if (ly < r.y + R) { float dy = (r.y + R) - ly; float q = R * R - dy * dy; inset = q > 0 ? R - sqrtf(q) : R; }
+            else if (ly > r.y + r.h - R) { float dy = ly - (r.y + r.h - R); float q = R * R - dy * dy; inset = q > 0 ? R - sqrtf(q) : R; }
+            ix0 = (int)floorf((r.x + inset) * fb->sx);
+            ix1 = (int)ceilf((r.x + r.w - inset) * fb->sx);
+            if (ix1 > ix0) DrawRectangle(ix0, iy, ix1 - ix0, 1, pd_raylib_color(lerp_color(top, bottom, t)));
+        }
+        return;
+    }
+    {
+        float x0 = r.x * fb->sx, y0 = r.y * fb->sy;
+        float x1 = (r.x + r.w) * fb->sx, y1 = (r.y + r.h) * fb->sy;
+        float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+        float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f;
+        float rad_fb = R * ((fb->sx + fb->sy) * 0.5f);
+        int ix0 = (int)floorf(x0), iy0 = (int)floorf(y0);
+        int ix1 = (int)ceilf(x1), iy1 = (int)ceilf(y1);
+        int x, y, sx2, sy2;
+        if (ix0 < 0) ix0 = 0;
+        if (iy0 < 0) iy0 = 0;
+        if (ix1 > fb->w) ix1 = fb->w;
+        if (iy1 > fb->h) iy1 = fb->h;
+        for (y = iy0; y < iy1; y++)
+        {
+            float ly = (y + 0.5f) / fb->sy;
+            float t = r.h > 0.0f ? (ly - r.y) / r.h : 0.0f;
+            uint32_t col = lerp_color(top, bottom, t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t));
+            for (x = ix0; x < ix1; x++)
+            {
+                int inside = 0;
+                for (sy2 = 0; sy2 < 2; sy2++)
+                    for (sx2 = 0; sx2 < 2; sx2++)
+                    {
+                        float px = x + 0.25f + sx2 * 0.5f;
+                        float py = y + 0.25f + sy2 * 0.5f;
+                        if (rr_sd(px, py, cx, cy, hx, hy, rad_fb) <= 0) inside++;
+                    }
+                if (inside) pd_fb_blend_pixel(fb, x, y, col, inside * 0.25f);
+            }
+        }
+    }
+}
+
+void pd_fb_circle_gradient(PdFB *fb, float cx, float cy, float r, uint32_t top, uint32_t bottom)
+{
+    int x0, x1, y0, y1, x, y;
+    if (r <= 0.0f) return;
+    if (fb->raylib)
+    {
+        int iy;
+        y0 = (int)floorf((cy - r) * fb->sy);
+        y1 = (int)ceilf((cy + r) * fb->sy);
+        for (iy = y0; iy < y1; iy++)
+        {
+            float ly = (iy + 0.5f) / fb->sy;
+            float dy = ly - cy;
+            float hw2 = r * r - dy * dy;
+            float hw, t;
+            int ix0, ix1;
+            if (hw2 <= 0.0f) continue;
+            hw = sqrtf(hw2);
+            t = (ly - (cy - r)) / (2.0f * r);
+            ix0 = (int)floorf((cx - hw) * fb->sx);
+            ix1 = (int)ceilf((cx + hw) * fb->sx);
+            if (ix1 > ix0) DrawRectangle(ix0, iy, ix1 - ix0, 1, pd_raylib_color(lerp_color(top, bottom, t)));
+        }
+        return;
+    }
+    x0 = (int)floorf((cx - r) * fb->sx); x1 = (int)ceilf((cx + r) * fb->sx);
+    y0 = (int)floorf((cy - r) * fb->sy); y1 = (int)ceilf((cy + r) * fb->sy);
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+        {
+            float lx = (x + 0.5f) / fb->sx - cx;
+            float ly = (y + 0.5f) / fb->sy - cy;
+            if (lx * lx + ly * ly <= r * r)
+            {
+                float t = (ly + r) / (2.0f * r);
+                fb_stamp(fb, x, y, lerp_color(top, bottom, t));
+            }
+        }
 }
 
 /* ---- text ------------------------------------------------------------------ */
@@ -190,8 +456,66 @@ static uint32_t utf8_next(const char **sp)
            ((uint32_t)(s[2] & 63) << 6) | (s[3] & 63);
 }
 
+/* Raylib's default font is ASCII; map the editor's typographic glyphs
+   onto ASCII stand-ins so measure and draw agree. */
+static void sanitize_rl_text(char *dst, int dst_max, const char *s)
+{
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    int n = 0;
+    if (dst_max <= 0) return;
+    while (*p && n < dst_max - 1)
+    {
+        unsigned char c = *p;
+        if (c < 0x80)
+        {
+            dst[n++] = (char)((c == '\t' || c == '\n' || c == '\r') ? ' ' : (char)c);
+            p++;
+            continue;
+        }
+        {
+            int len = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+            uint32_t cp = 0;
+            int i, ok = len > 0;
+            char rep = '?';
+            if (ok)
+            {
+                cp = (uint32_t)(c & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07));
+                for (i = 1; i < len; i++)
+                {
+                    if (!p[i]) { ok = 0; break; }
+                    cp = (cp << 6) | (uint32_t)(p[i] & 63);
+                }
+            }
+            if (!ok) { dst[n++] = '?'; p++; continue; }
+            switch (cp)
+            {
+            case 0x00B7: rep = '.'; break;   /* middle dot */
+            case 0x2022: rep = '*'; break;   /* bullet */
+            case 0x25CF: rep = '*'; break;   /* black circle */
+            case 0x25BC: rep = 'v'; break;   /* down triangle */
+            case 0x25C0: rep = '<'; break;   /* left triangle */
+            case 0x25B6: rep = '>'; break;   /* right triangle */
+            case 0x2013: case 0x2014: rep = '-'; break;
+            default: rep = '?'; break;
+            }
+            dst[n++] = rep;
+            p += len;
+        }
+    }
+    dst[n] = 0;
+}
+
 float pd_text_width(const char *s, float size)
 {
+    if (g_rl_text)
+    {
+        char buf[1024];
+        float avg = (g_rl_sx + g_rl_sy) * 0.5f;
+        if (avg <= 0.0f) avg = 1.0f;
+        sanitize_rl_text(buf, (int)sizeof buf, s);
+        return pd_raylib_measure_text(buf, size * avg) / avg;
+    }
+    {
     float scale = size / (float)PD_FONT_EM;
     float w = 0.0f;
     uint32_t cp;
@@ -202,10 +526,22 @@ float pd_text_width(const char *s, float size)
         if (g) w += (float)g->adv100 * 0.01f * scale;
     }
     return w;
+    }
 }
 
 void pd_fb_text(PdFB *fb, float x, float y_baseline, float size, uint32_t color, const char *s)
 {
+    if (fb->raylib)
+    {
+        char buf[1024];
+        float avg = (fb->sx + fb->sy) * 0.5f;
+        float font_px = size * avg;
+        sanitize_rl_text(buf, (int)sizeof buf, s);
+        pd_raylib_draw_text(x * fb->sx, y_baseline * fb->sy, font_px,
+                            pd_raylib_color(color), buf);
+        return;
+    }
+    {
     float s_avg = (fb->sx + fb->sy) * 0.5f;
     float scale = (size * s_avg) / (float)PD_FONT_EM;
     float pen_x = x * fb->sx;
@@ -252,6 +588,7 @@ void pd_fb_text(PdFB *fb, float x, float y_baseline, float size, uint32_t color,
             }
         }
         pen_x += (float)g->adv100 * 0.01f * scale;
+    }
     }
 }
 
@@ -366,24 +703,72 @@ static void draw_button_hot(PdFB *fb, PdEditor *ed, PdRect r, const char *label)
     pd_fb_text_align(fb, r, 12.5f, 0xFF1A1408, 1, label);
 }
 
-static void draw_slider(PdFB *fb, float x, float y, float w, float h,
-                        const char *label, const char *value, float t, int enabled)
+/* ---- knobs ------------------------------------------------------------------- */
+
+/* Knob sweep: 135deg (down-left, min) clockwise through top to
+   135+270=405deg (down-right, max), screen-clockwise degrees. */
+#define KNOB_A0 135.0f
+#define KNOB_SWEEP 270.0f
+
+static void draw_knob(PdFB *fb, PdEditor *ed, float cx, float cy, float r, float t, int enabled)
 {
-    float tx0 = x + 118, tx1 = x + w - 56;
-    float ty = y + h * 0.5f;
-    float hx = tx0 + (tx1 - tx0) * t;
-    uint32_t lab_col = enabled ? C_DIM : C_FAINT;
-    uint32_t val_col = enabled ? C_TEXT : C_FAINT;
-    pd_fb_text(fb, x + 2, y + h * 0.5f + 4.5f, 11.5f, lab_col, label);
-    pd_fb_fill_round(fb, (PdRect){ tx0, ty - 3, tx1 - tx0, 6 }, 3, C_TRACK);
-    if (t > 0.001f)
-        pd_fb_fill_round(fb, (PdRect){ tx0, ty - 3, (hx - tx0) > 6 ? hx - tx0 : 6, 6 }, 3,
-                         enabled ? C_ACCENT : 0xFF7A5A33);
-    pd_fb_fill_round(fb, (PdRect){ hx - 5, ty - 5, 10, 10 }, 5, enabled ? C_TEXT : C_FAINT);
+    float lx = pd_editor_to_logical_x(ed, ed->mouse_x);
+    float ly = pd_editor_to_logical_y(ed, ed->mouse_y);
+    int hot = enabled && lx >= cx - r - 3.0f && lx < cx + r + 3.0f &&
+              ly >= cy - r - 3.0f && ly < cy + r + 3.0f;
+    float ang, ca, sa;
+    int tick;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    /* tick marks around the sweep */
+    for (tick = 0; tick <= 10; tick++)
     {
-        PdRect vr = { x + w - 52, y, 52, h };
-        pd_fb_text_align(fb, vr, 11.5f, val_col, 2, value);
+        float a = (KNOB_A0 + KNOB_SWEEP * (float)tick / 10.0f) * 0.0174532925f;
+        float cs = cosf(a), sn = sinf(a);
+        pd_fb_line(fb, cx + cs * (r + 2.5f), cy + sn * (r + 2.5f),
+                   cx + cs * (r + 5.0f), cy + sn * (r + 5.0f), 1.0f,
+                   tick * 5 == (int)(t * 10.0f + 0.5f) * 5 ? C_ACCENT : C_FAINT);
     }
+    /* drop shadow */
+    pd_fb_circle(fb, cx, cy + 2.5f, r, fb->raylib ? pd_rgba(0, 0, 0, 90) : 0xFF0B0C0F);
+    /* body: vertical gradient for a turned-metal look */
+    pd_fb_circle_gradient(fb, cx, cy, r,
+                          enabled ? (hot ? 0xFF4A5468 : 0xFF3D4654) : 0xFF2A2F38,
+                          enabled ? 0xFF20252E : 0xFF191C22);
+    pd_fb_ring(fb, cx, cy, r, 1.5f, hot ? C_ACCENT : C_EDGE);
+    /* value arc */
+    if (t > 0.002f)
+        pd_fb_sector(fb, cx, cy, r * 0.64f, r * 0.88f, KNOB_A0, KNOB_A0 + KNOB_SWEEP * t,
+                     enabled ? (hot ? 0xFFF0A840 : C_ACCENT) : 0xFF7A5A33);
+    /* center cap */
+    pd_fb_circle(fb, cx, cy, r * 0.30f, enabled ? 0xFF39424F : 0xFF242932);
+    pd_fb_ring(fb, cx, cy, r * 0.30f, 1.0f, 0xFF14171C);
+    /* pointer */
+    ang = (KNOB_A0 + KNOB_SWEEP * t) * 0.0174532925f;
+    ca = cosf(ang); sa = sinf(ang);
+    pd_fb_line(fb, cx, cy, cx + ca * r * 0.58f, cy + sa * r * 0.58f,
+               r * 0.12f > 2.0f ? r * 0.12f : 2.0f, enabled ? 0xFFF2EFE6 : C_FAINT);
+}
+
+/* Derived-parameter readout tile (firmware-style square): small label
+   over a green value, on a raised panel. */
+static void draw_derived_tile(PdFB *fb, PdRect r, const char *label, const char *value)
+{
+    pd_fb_fill_round(fb, r, 6, C_PANEL2);
+    pd_fb_border_round(fb, r, 6, 1, C_EDGE);
+    pd_fb_text_align(fb, (PdRect){ r.x + 4, r.y + 1, r.w - 8, 14 }, 10.0f, C_DIM, 1, label);
+    pd_fb_text_align(fb, (PdRect){ r.x + 4, r.y + 16, r.w - 8, 16 }, 12.0f, 0xFF7AC74F, 1, value);
+}
+
+/* Knob with label + value centered underneath (grid cell content).
+   Cell height is ed_knob_cell_h(r); grid rows use ed_knob_grid_step(r). */
+static void draw_knob_cell(PdFB *fb, PdEditor *ed, float cx, float top, float r,
+                           const char *label, const char *value, float t, int enabled)
+{
+    draw_knob(fb, ed, cx, top + r, r, t, enabled);
+    pd_fb_text_align(fb, (PdRect){ cx - 70, top + 2.0f * r + 2, 140, 13 }, 11.5f, C_DIM, 1, label);
+    pd_fb_text_align(fb, (PdRect){ cx - 70, top + 2.0f * r + 16, 140, 13 }, 11.5f,
+                     enabled ? C_TEXT : C_FAINT, 1, value);
 }
 
 static void draw_text_field(PdFB *fb, PdEditor *ed, PdRect r, const char *text, int focused, float size,
@@ -467,15 +852,15 @@ void pd_editor_dd_geometry(PdEditor *ed, float *x, float *y, float *w, float *h,
     case DD_KIND: bx = ED_DZ_X + 140; by = ED_DZ_Y + 100 + 32; bw = 440; break;
     case DD_MODAL_P1: case DD_CYM_P1: case DD_MEMB_P2:
     {
+        /* dropdown rows come first in the Drum Designer (p1 row, then p2) */
         float fy = ED_DZ_Y + 146;
         const KindSpec *ks = pd_editor_kind_spec(ed->cur.kind);
-        if (ks->freq_label[0]) fy += 34;
-        if (ed->dd_open != DD_MEMB_P2) fy += 34;
+        if (ed->dd_open == DD_MEMB_P2 && ks->p1mode == 2) fy += 34;
         bx = ED_DZ_X + 140; by = fy + 30; bw = 440;
         break;
     }
     case DD_SHAPE: case DD_MATERIAL: case DD_CYM_PROFILE: case DD_CYM_MATERIAL: case DD_PERC_MATERIAL:
-        bx = ED_PD_X + 430; by = ED_PD_Y + 128 - (float)ed->phys_rscroll + (ed->dd_open == DD_MATERIAL || ed->dd_open == DD_CYM_MATERIAL ? 74 : 40); bw = 250;
+        bx = ED_PD_X + 390; by = ED_PD_Y + 92 - (float)ed->phys_rscroll + (ed->dd_open == DD_MATERIAL || ed->dd_open == DD_CYM_MATERIAL ? 74 : 40); bw = 290;
         break;
     default: break;
     }
@@ -545,6 +930,9 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
     fb.px = pixels; fb.w = fb_width; fb.h = fb_height;
     fb.sx = (float)fb_width / (float)ED_W;
     fb.sy = (float)fb_height / (float)ED_H;
+    fb.raylib = pd_raylib_try_begin(fb_width, fb_height, fb.sx, fb.sy);
+    g_rl_text = fb.raylib;
+    g_rl_sx = fb.sx; g_rl_sy = fb.sy;
 
     pd_editor_sync_params(ed);
     prog = (int)ed->params[PD_PAR_PROGRAM];
@@ -561,6 +949,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         PdRect sr = { 500, 4, 368, 20 };
         pd_fb_text_align(&fb, sr, 11.5f, C_DIM, 2, ed->status);
     }
+    /* divider line below the title row */
+    pd_fb_fill(&fb, (PdRect){ 12, ED_HDR_NAME_Y - 8, ED_W - 24, 1 }, C_EDGE);
     /* ---- Name row ---- */
     pd_fb_text(&fb, 12, ED_HDR_NAME_Y + 18, 12.5f, C_DIM, "Name");
     draw_text_field(&fb, ed, (PdRect){ ED_HDR_NAME_X, ED_HDR_NAME_Y, ED_HDR_NAME_W, ED_HDR_NAME_H },
@@ -589,6 +979,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
     draw_button(&fb, ed, (PdRect){ ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H }, "Import .pd", 1);
     draw_button(&fb, ed, (PdRect){ ED_BTN_EXPORT_X, ED_BTN_Y, ED_BTN_EXPORT_W, ED_BTN_H }, "Export .pd", 1);
     draw_button(&fb, ed, (PdRect){ ED_BTN_FW_X, ED_BTN_Y, ED_BTN_FW_W, ED_BTN_H }, "Export FW", 1);
+    /* divider line below the Export FW button row */
+    pd_fb_fill(&fb, (PdRect){ 12, ED_BTN_Y + ED_BTN_H + 6, ED_W - 24, 1 }, C_EDGE);
 
     /* ---- tabs ---- */
     {
@@ -631,12 +1023,29 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 pd_fb_text_align(&fb, r, 12.5f, id == prog ? 0xFF1A1408 : C_TEXT, 1, pd_engine_program_name(id));
                 bx += bw + 8;
             }
+            /* imported user presets (blue); x removes, name applies */
+            for (i = 0; i < ed->user_count; i++)
+            {
+                float bw;
+                PdRect r;
+                int on;
+                if (ed->user_presets[i].category != g) continue;
+                bw = 60 + (float)strlen(ed->user_presets[i].name) * 7.0f + 24.0f;
+                if (bx + bw > 868) { bx = 12; by += 38; }
+                r.x = bx; r.y = by; r.w = bw; r.h = ED_PRE_BTN_H;
+                on = (i == ed->user_active);
+                pd_fb_fill_round(&fb, r, 6, on ? C_USER_HOV : C_USER);
+                pd_fb_border_round(&fb, r, 6, 1, on ? 0xFF8FB4FF : 0xFF1E4FA0);
+                pd_fb_text_align(&fb, (PdRect){ r.x + 4, r.y, r.w - 28, r.h }, 12.5f, 0xFFFFFFFF, 1, ed->user_presets[i].name);
+                pd_fb_text_align(&fb, (PdRect){ r.x + r.w - 24, r.y, 24, r.h }, 12.5f, 0xFFD6E4FF, 1, "x");
+                bx += bw + 8;
+            }
             gy = by + 38;
         }
         /* patch library note */
         pd_fb_text(&fb, 12, ED_LIB_Y + 14, 12.0f, C_DIM, "PATCH LIBRARY");
         pd_fb_text_wrap(&fb, 12, ED_LIB_Y + 24, 850, 17, 12.0f, C_FAINT,
-            "Use Import .pd / Export .pd in the header. JSON .pd files are the firmware Editor format; Export FW writes the device binary patch. Name edits are stored in the session state.");
+            "Imported .pd patches appear here as blue presets under their category - click one to load its pads, x (or Delete while active) to remove it. Edit Name/Category in the header; edits are kept when you switch away and back. Export .pd writes JSON; Export FW writes the device binary patch.");
     }
     else if (ed->tab == TAB_PADS)
     {
@@ -693,15 +1102,27 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 int edited = pd_editor_pad_is_edited(ed, i);
                 const char *label = pd_editor_pad_display_name(ed, i);
                 char note[32];
-                pd_fb_fill_round(&fb, r, 8, sel ? C_PAD_SEL : C_PAD);
-                pd_fb_border_round(&fb, r, 8, sel ? 2.0f : 1.0f, sel ? C_ACCENT : (edited ? 0xFF5A7A3A : C_EDGE));
-                if (ed->flash[i] > 0)
+                /* 3D pad: drop shadow, vertical-gradient body, bevel
+                   highlights, then the selection/edited border. */
                 {
-                    float t = (float)ed->flash[i] / 12.0f * 0.45f;
-                    int rr = (int)(0x2B + (255 - 0x2B) * t);
-                    int gg = (int)(0x30 + (255 - 0x30) * t);
-                    int bb = (int)(0x38 + (255 - 0x38) * t);
-                    pd_fb_fill_round(&fb, r, 8, pd_rgb(rr, gg, bb));
+                    uint32_t body_top = sel ? 0xFF58503E : 0xFF363D47;
+                    uint32_t body_bot = sel ? 0xFF3A3527 : 0xFF22262E;
+                    if (ed->flash[i] > 0)
+                    {
+                        float t = (float)ed->flash[i] / 12.0f * 0.55f;
+                        body_top = lerp_color(body_top, 0xFFFFFFFFu, t);
+                        body_bot = lerp_color(body_bot, 0xFFE8E4D8u, t);
+                    }
+                    pd_fb_fill_round(&fb, (PdRect){ x + 3, y + 4, r.w, r.h }, 8,
+                                     fb.raylib ? pd_rgba(0, 0, 0, 110) : 0xFF0B0C0F);
+                    pd_fb_fill_round_gradient(&fb, r, 8, body_top, body_bot);
+                    pd_fb_fill(&fb, (PdRect){ x + 8, y + 2, r.w - 16, 1 },
+                               fb.raylib ? pd_rgba(255, 255, 255, ed->flash[i] > 0 ? 70 : 46)
+                                         : (ed->flash[i] > 0 ? 0xFF6A7076 : 0xFF4A515C));
+                    pd_fb_fill(&fb, (PdRect){ x + 8, y + r.h - 3, r.w - 16, 1 },
+                               fb.raylib ? pd_rgba(0, 0, 0, 90) : 0xFF14161A);
+                    pd_fb_border_round(&fb, r, 8, sel ? 2.0f : 1.0f,
+                                       sel ? C_ACCENT : (edited ? 0xFF5A7A3A : C_EDGE));
                 }
                 {
                     float size = 14.0f;
@@ -724,13 +1145,13 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         else
         {
             int root = pd_engine_root_note(prog);
-            float kx0 = 12, ky0 = 200, kw = 856, kh = 140;
+            float kx0 = 12, ky0 = 212, kw = 856, kh = 140;
             float white_w;
             int k, wi = 0, whites = 0;
             static const int blackset[12] = { 0,1,0,1,0,0,1,0,1,0,1,0 };
             for (k = 0; k <= 24; k++) if (!blackset[k % 12]) whites++;
             white_w = kw / (float)(whites > 0 ? whites : 1);
-            pd_fb_text(&fb, 12, 176, 12.0f, C_DIM, "KEYBOARD - click and hold to play (keys A W S E D F T G Y H U J)");
+            pd_fb_text(&fb, 12, 188, 12.0f, C_DIM, "KEYBOARD - click and hold to play (keys A W S E D F T G Y H U J)");
             for (k = 0; k <= 24; k++)
             {
                 int is_black = blackset[k % 12];
@@ -738,7 +1159,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 {
                     float bx = kx0 + wi * white_w;
                     PdRect r = { bx + 1, ky0, white_w - 2, kh };
-                    pd_fb_fill_round(&fb, r, 4, C_TEXT);
+                    pd_fb_fill_round_gradient(&fb, r, 4, 0xFFFFFFFF, 0xFFC9C4B8);
                     if (k % 12 == 0)
                         pd_fb_text(&fb, bx + 6, ky0 + kh - 12, 11.0f, C_FAINT, "C");
                     wi++;
@@ -752,7 +1173,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 {
                     float bx = kx0 + wi * white_w - white_w * 0.32f;
                     PdRect r = { bx, ky0, white_w * 0.64f, kh * 0.62f };
-                    pd_fb_fill_round(&fb, r, 4, 0xFF14161A);
+                    pd_fb_fill_round_gradient(&fb, r, 4, 0xFF2E333B, 0xFF0E1013);
                     pd_fb_border_round(&fb, r, 4, 1, C_EDGE);
                 }
             }
@@ -850,23 +1271,26 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
             for (s = 0; s < 3; s++)
             {
                 int id = card_par[c][s];
-                float sy = cy + 44 + s * ED_FX_SLIDER_ROW;
+                float ccx = cx + ED_FX_KNOB_CX0 + (float)s * ED_FX_KNOB_CELL_W;
+                float ctop = cy + ED_FX_KNOB_TOP;
                 const PdParamDef *d;
                 if (id < 0) break;
                 d = pd_editor_param(id);
                 if (!d) continue;
                 if (id == PD_PAR_OCTAVE)
                 {
+                    /* stepper buttons in the first knob cell */
                     char ob[8];
+                    float by = ctop + ED_FX_KNOB_R - 12.0f;
                     snprintf(ob, sizeof ob, "%+d", (int)ed->params[PD_PAR_OCTAVE]);
-                    pd_fb_text(&fb, cx + 120, sy + 15, 11.5f, C_DIM, "Octave");
-                    pd_fb_fill_round(&fb, (PdRect){ cx + 118, sy, 34, 22 }, 5, C_PANEL2);
-                    pd_fb_border_round(&fb, (PdRect){ cx + 118, sy, 34, 22 }, 5, 1, C_EDGE);
-                    pd_fb_text_align(&fb, (PdRect){ cx + 118, sy, 34, 22 }, 12.0f, C_DIM, 1, "\xE2\x97\x80");
-                    pd_fb_fill_round(&fb, (PdRect){ cx + 152, sy, 34, 22 }, 5, C_PANEL2);
-                    pd_fb_border_round(&fb, (PdRect){ cx + 152, sy, 34, 22 }, 5, 1, C_EDGE);
-                    pd_fb_text_align(&fb, (PdRect){ cx + 152, sy, 34, 22 }, 12.0f, C_DIM, 1, "\xE2\x96\xB6");
-                    pd_fb_text(&fb, cx + 196, sy + 16, 13.0f, C_TEXT, ob);
+                    pd_fb_fill_round(&fb, (PdRect){ ccx - 32, by, 30, 24 }, 5, C_PANEL2);
+                    pd_fb_border_round(&fb, (PdRect){ ccx - 32, by, 30, 24 }, 5, 1, C_EDGE);
+                    pd_fb_text_align(&fb, (PdRect){ ccx - 32, by, 30, 24 }, 12.0f, C_DIM, 1, "\xE2\x97\x80");
+                    pd_fb_fill_round(&fb, (PdRect){ ccx + 2, by, 30, 24 }, 5, C_PANEL2);
+                    pd_fb_border_round(&fb, (PdRect){ ccx + 2, by, 30, 24 }, 5, 1, C_EDGE);
+                    pd_fb_text_align(&fb, (PdRect){ ccx + 2, by, 30, 24 }, 12.0f, C_DIM, 1, "\xE2\x96\xB6");
+                    pd_fb_text_align(&fb, (PdRect){ ccx - 70, ctop + 2.0f * ED_FX_KNOB_R + 2, 140, 13 }, 11.5f, C_DIM, 1, "Octave");
+                    pd_fb_text_align(&fb, (PdRect){ ccx - 70, ctop + 2.0f * ED_FX_KNOB_R + 16, 140, 13 }, 11.5f, C_TEXT, 1, ob);
                     continue;
                 }
                 {
@@ -876,8 +1300,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                         snprintf(vbuf, sizeof vbuf, "%+.1f", (double)v);
                     else
                         fmt_f(vbuf, (int)sizeof vbuf, v, 2);
-                    draw_slider(&fb, cx, sy, ED_FX_CARD_W, ED_FX_SLIDER_ROW - 4, d->name, vbuf,
-                                slider_t(v, d->min, d->max, 0), 1);
+                    draw_knob_cell(&fb, ed, ccx, ctop, ED_FX_KNOB_R, d->name, vbuf,
+                                   slider_t(v, d->min, d->max, 0), 1);
                 }
             }
         }
@@ -921,16 +1345,7 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
             pd_fb_text(&fb, r.x + r.w - 22, r.y + 20, 12.0f, C_DIM, "\xE2\x96\xBC");
         }
         fy = dy + 146;
-        if (ks->freq_label[0])
-        {
-            float mn, mx, v;
-            char vb[24];
-            pd_editor_field_range(ed, DF_FREQ, &mn, &mx);
-            v = ed->cur.freq;
-            fmt_f(vb, (int)sizeof vb, v, 0);
-            draw_slider(&fb, dx + 140, fy, 440, 28, ks->freq_label, vb, slider_t(v, mn, mx, 1), 1);
-            fy += 34;
-        }
+        /* dropdown rows first (full width), then the knob grid below */
         if (ks->p1mode == 2)
         {
             const char *nm = "";
@@ -946,16 +1361,6 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 34, r.h }, 12.5f, C_TEXT, 0, nm);
                 pd_fb_text(&fb, r.x + r.w - 22, r.y + 19, 12.0f, C_DIM, "\xE2\x96\xBC");
             }
-            fy += 34;
-        }
-        else if (ks->p1mode == 1)
-        {
-            float mn, mx, v;
-            char vb[24];
-            pd_editor_field_range(ed, DF_P1, &mn, &mx);
-            v = ed->cur.p1;
-            fmt_f(vb, (int)sizeof vb, v, 2);
-            draw_slider(&fb, dx + 140, fy, 440, 28, ks->p1_label, vb, slider_t(v, mn, mx, 0), 1);
             fy += 34;
         }
         if (ks->p2mode == 2)
@@ -976,33 +1381,61 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 pd_fb_fill_round(&fb, r, 5, C_PANEL2);
                 pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
                 pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 34, r.h }, 12.5f, C_TEXT, 0, nm);
+                pd_fb_text(&fb, r.x + r.w - 22, r.y + 19, 12.0f, C_DIM, "\xE2\x96\xBC");
             }
             fy += 34;
         }
-        else if (ks->p2mode == 1)
         {
-            float mn, mx, v;
-            char vb[24];
-            pd_editor_field_range(ed, DF_P2, &mn, &mx);
-            v = ed->cur.p2;
-            fmt_f(vb, (int)sizeof vb, v, 2);
-            draw_slider(&fb, dx + 140, fy, 440, 28, ks->p2_label, vb, slider_t(v, mn, mx, 0), 1);
-            fy += 34;
-        }
-        {
-            static const int af[3] = { DF_PAN, DF_LEVEL, DF_ENS };
-            static const char *const alabel[3] = { "Pan", "Level", "Ensemble" };
-            int ai;
-            for (ai = 0; ai < 3; ai++)
+            /* knob grid: freq, p1/p2 sliders (mode 1), pan/level/ensemble */
+            float grid_top = fy + 12;
+            int ki = 0;
+            float kcx, ktop;
+            if (ks->freq_label[0])
             {
                 float mn, mx, v;
                 char vb[24];
-                pd_editor_field_range(ed, af[ai], &mn, &mx);
-                v = pd_editor_field_get(ed, af[ai]);
-                fmt_field_value(ed, af[ai], vb, (int)sizeof vb);
-                draw_slider(&fb, dx + 140, fy, 440, 28, alabel[ai], vb, slider_t(v, mn, mx, 0), 1);
-                fy += 34;
+                pd_editor_field_range(ed, DF_FREQ, &mn, &mx);
+                v = ed->cur.freq;
+                fmt_f(vb, (int)sizeof vb, v, 0);
+                ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                draw_knob_cell(&fb, ed, kcx, ktop, ED_DZ_KNOB_R, ks->freq_label, vb, slider_t(v, mn, mx, 1), 1);
             }
+            if (ks->p1mode == 1)
+            {
+                float mn, mx, v;
+                char vb[24];
+                pd_editor_field_range(ed, DF_P1, &mn, &mx);
+                v = ed->cur.p1;
+                fmt_f(vb, (int)sizeof vb, v, 2);
+                ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                draw_knob_cell(&fb, ed, kcx, ktop, ED_DZ_KNOB_R, ks->p1_label, vb, slider_t(v, mn, mx, 0), 1);
+            }
+            if (ks->p2mode == 1)
+            {
+                float mn, mx, v;
+                char vb[24];
+                pd_editor_field_range(ed, DF_P2, &mn, &mx);
+                v = ed->cur.p2;
+                fmt_f(vb, (int)sizeof vb, v, 2);
+                ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                draw_knob_cell(&fb, ed, kcx, ktop, ED_DZ_KNOB_R, ks->p2_label, vb, slider_t(v, mn, mx, 0), 1);
+            }
+            {
+                static const int af[3] = { DF_PAN, DF_LEVEL, DF_ENS };
+                static const char *const alabel[3] = { "Pan", "Level", "Ensemble" };
+                int ai;
+                for (ai = 0; ai < 3; ai++)
+                {
+                    float mn, mx, v;
+                    char vb[24];
+                    pd_editor_field_range(ed, af[ai], &mn, &mx);
+                    v = pd_editor_field_get(ed, af[ai]);
+                    fmt_field_value(ed, af[ai], vb, (int)sizeof vb);
+                    ed_knob_grid_pos(dx + 16, grid_top, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, ki++, &kcx, &ktop);
+                    draw_knob_cell(&fb, ed, kcx, ktop, ED_DZ_KNOB_R, alabel[ai], vb, slider_t(v, mn, mx, 0), 1);
+                }
+            }
+            fy = grid_top + (float)((ki + ED_DZ_KNOB_COLS - 1) / ED_DZ_KNOB_COLS) * ed_knob_grid_step(ED_DZ_KNOB_R);
         }
         if (ed->cur.kind == 16)
         {
@@ -1011,18 +1444,19 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
             static const int gf[8] = { DF_GW, DF_GH, DF_GD, DF_WALL, DF_TENSION, DF_DAMP, DF_STRIKE, DF_WIRES };
             int gi;
             pd_fb_text(&fb, dx + 16, fy + 12, 11.5f, C_DIM, "GEOMETRY");
-            fy += 18;
+            fy += 30;
             for (gi = 0; gi < 8; gi++)
             {
-                float row_h = (gi < 4) ? 26.0f : 26.0f;
+                float kcx, ktop;
                 pd_editor_field_range(ed, gf[gi], &mn, &mx);
                 v = pd_editor_field_get(ed, gf[gi]);
                 fmt_field_value(ed, gf[gi], vb, (int)sizeof vb);
-                draw_slider(&fb, dx + 140, fy, 440, row_h, pd_editor_field_label(gf[gi]), vb, slider_t(v, mn, mx, 0), 1);
-                fy += row_h + 4;
+                ed_knob_grid_pos(dx + 16, fy, ED_DZ_KNOB_COLS, ED_DZ_KNOB_CELL_W, ED_DZ_KNOB_R, gi, &kcx, &ktop);
+                draw_knob_cell(&fb, ed, kcx, ktop, ED_DZ_KNOB_R, pd_editor_field_label(gf[gi]), vb, slider_t(v, mn, mx, 0), 1);
             }
+            fy += 2.0f * ed_knob_grid_step(ED_DZ_KNOB_R);
         }
-        fy += 6;
+        fy += 16;
         draw_button_hot(&fb, ed, (PdRect){ dx + 16, fy, 110, 32 }, "AUDITION");
         draw_button(&fb, ed, (PdRect){ dx + 132, fy, 140, 32 }, "ORIGINAL SOUND", 1);
         draw_button(&fb, ed, (PdRect){ dx + 278, fy, 120, 32 }, "RESET ALL PADS", 1);
@@ -1070,11 +1504,11 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         {
             int count = fam == 0 ? PD_DRUM_ITEM_COUNT : fam == 2 ? PD_METAL_ITEM_COUNT :
                         fam == 1 ? PD_CYM_ITEM_COUNT : PD_PERC_ITEM_COUNT;
-            float ly0 = dy + 128;
+            float ly0 = dy + 92;
             int row;
-            pd_fb_fill_round(&fb, (PdRect){ dx + 12, ly0 - 4, 248, 304 }, 6, C_PANEL2);
-            pd_fb_border_round(&fb, (PdRect){ dx + 12, ly0 - 4, 248, 304 }, 6, 1, C_EDGE);
-            for (row = 0; row < 10; row++)
+            pd_fb_fill_round(&fb, (PdRect){ dx + 12, ly0 - 4, 248, 454 }, 6, C_PANEL2);
+            pd_fb_border_round(&fb, (PdRect){ dx + 12, ly0 - 4, 248, 454 }, 6, 1, C_EDGE);
+            for (row = 0; row < 15; row++)
             {
                 int idx = ed->phys_scroll + row;
                 float ry = ly0 + row * 30.0f;
@@ -1094,30 +1528,33 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 pd_fb_text(&fb, r.x + 10, ry + 18, 12.0f, idx == ed->phys_item ? C_TEXT : C_DIM, nm);
             }
             /* scrollbar */
-            if (count > 10)
+            if (count > 15)
             {
-                float th = 300.0f * 10.0f / (float)count;
-                float ty = ly0 + (300.0f - th) * (float)ed->phys_scroll / (float)(count - 10 > 0 ? count - 10 : 1);
+                float th = 448.0f * 15.0f / (float)count;
+                float ty = ly0 + (448.0f - th) * (float)ed->phys_scroll / (float)(count - 15 > 0 ? count - 15 : 1);
                 pd_fb_fill_round(&fb, (PdRect){ dx + 16 + 240 - 6, ty, 4, th }, 2, C_FAINT);
             }
         }
 
         /* right column (scrolled) */
-        top = dy + 128;
+        top = dy + 92;
         bot = dy + ED_PD_H - 56;
         {
-            float fy = dy + 128 - (float)ed->phys_rscroll;
-            float rx = dx + 430;
+            if (ed->phys_rscroll > ed_phys_max_scroll(fam)) ed->phys_rscroll = ed_phys_max_scroll(fam);
+            if (ed->phys_rscroll < 0) ed->phys_rscroll = 0;
+            float fy = dy + 92 - (float)ed->phys_rscroll;
+            float gx = dx + 272;   /* controls left edge (4 knob columns of 102px) */
+            float rx = dx + 390;   /* title/dropdown field left edge (label at gx) */
             char line[160];
             /* pad title */
             if (fy + 28 > top && fy < bot)
             {
-                pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Pad title:");
-                draw_text_field(&fb, ed, (PdRect){ rx, fy, 250, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f,
+                pd_fb_text(&fb, gx, fy + 18, 12.0f, C_DIM, "Pad title:");
+                draw_text_field(&fb, ed, (PdRect){ rx, fy, 290, 28 }, ed->pad_title_buf, ed->focus == TF_PADTITLE, 12.0f,
                                 pd_editor_pad_display_name(ed, ed->sel_pad));
                 pd_fb_text(&fb, rx, fy + 42, 10.5f, C_FAINT, "");
             }
-            fy += 40;
+            fy += 32;
             if (fam == 0 || fam == 2)
             {
                 static const int gf[8] = { DF_GW, DF_GH, DF_GD, DF_WALL, DF_TENSION, DF_DAMP, DF_STRIKE, DF_WIRES };
@@ -1126,30 +1563,35 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 char vb[24];
                 if (fy + 28 > top && fy < bot)
                 {
-                    PdRect r = { rx, fy, 250, 28 };
-                    pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Shape:");
+                    PdRect r = { rx, fy, 290, 28 };
+                    pd_fb_text(&fb, gx, fy + 18, 12.0f, C_DIM, "Shape:");
                     pd_fb_fill_round(&fb, r, 5, C_PANEL2); pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
                     pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 30, r.h }, 12.5f, C_TEXT, 0, pd_engine_shape_name((int)ed->cur.geo.shape));
                 }
-                fy += 34;
+                fy += 32;
                 if (fy + 28 > top && fy < bot)
                 {
-                    PdRect r = { rx, fy, 250, 28 };
-                    pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Material:");
+                    PdRect r = { rx, fy, 290, 28 };
+                    pd_fb_text(&fb, gx, fy + 18, 12.0f, C_DIM, "Material:");
                     pd_fb_fill_round(&fb, r, 5, C_PANEL2); pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
                     pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 30, r.h }, 12.5f, C_TEXT, 0, pd_engine_material_name((int)ed->cur.geo.material));
                 }
-                fy += 34;
-                for (gi = 0; gi < 8; gi++)
+                fy += 32;
                 {
-                    if (fy + 28 > top && fy < bot)
+                    float grid_top = fy + 12;
+                    for (gi = 0; gi < 8; gi++)
                     {
-                        pd_editor_field_range(ed, gf[gi], &mn, &mx);
-                        v = pd_editor_field_get(ed, gf[gi]);
-                        fmt_field_value(ed, gf[gi], vb, (int)sizeof vb);
-                        draw_slider(&fb, rx, fy, 250, 28, pd_editor_field_label(gf[gi]), vb, slider_t(v, mn, mx, 0), 1);
+                        float kcx, ktop;
+                        ed_knob_grid_pos(gx, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, gi, &kcx, &ktop);
+                        if (ktop >= top && ktop < bot)
+                        {
+                            pd_editor_field_range(ed, gf[gi], &mn, &mx);
+                            v = pd_editor_field_get(ed, gf[gi]);
+                            fmt_field_value(ed, gf[gi], vb, (int)sizeof vb);
+                            draw_knob_cell(&fb, ed, kcx, ktop, ED_PHYS_KNOB_R, pd_editor_field_label(gf[gi]), vb, slider_t(v, mn, mx, 0), 1);
+                        }
                     }
-                    fy += 34;
+                    fy = grid_top + 2.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
             }
             else if (fam == 1)
@@ -1160,30 +1602,35 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 char vb[24];
                 if (fy + 28 > top && fy < bot)
                 {
-                    PdRect r = { rx, fy, 250, 28 };
-                    pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Profile:");
+                    PdRect r = { rx, fy, 290, 28 };
+                    pd_fb_text(&fb, gx, fy + 18, 12.0f, C_DIM, "Profile:");
                     pd_fb_fill_round(&fb, r, 5, C_PANEL2); pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
                     pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 30, r.h }, 12.5f, C_TEXT, 0, pd_engine_cym_profile_name(ed->cur.cym.profile));
                 }
-                fy += 34;
+                fy += 32;
                 if (fy + 28 > top && fy < bot)
                 {
-                    PdRect r = { rx, fy, 250, 28 };
-                    pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Alloy:");
+                    PdRect r = { rx, fy, 290, 28 };
+                    pd_fb_text(&fb, gx, fy + 18, 12.0f, C_DIM, "Alloy:");
                     pd_fb_fill_round(&fb, r, 5, C_PANEL2); pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
                     pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 30, r.h }, 12.5f, C_TEXT, 0, pd_engine_cym_material_name(ed->cur.cym.material));
                 }
-                fy += 34;
-                for (gi = 0; gi < 5; gi++)
+                fy += 32;
                 {
-                    if (fy + 28 > top && fy < bot)
+                    float grid_top = fy + 12;
+                    for (gi = 0; gi < 5; gi++)
                     {
-                        pd_editor_field_range(ed, cf[gi], &mn, &mx);
-                        v = pd_editor_field_get(ed, cf[gi]);
-                        fmt_field_value(ed, cf[gi], vb, (int)sizeof vb);
-                        draw_slider(&fb, rx, fy, 250, 28, pd_editor_field_label(cf[gi]), vb, slider_t(v, mn, mx, 0), 1);
+                        float kcx, ktop;
+                        ed_knob_grid_pos(gx, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, gi, &kcx, &ktop);
+                        if (ktop >= top && ktop < bot)
+                        {
+                            pd_editor_field_range(ed, cf[gi], &mn, &mx);
+                            v = pd_editor_field_get(ed, cf[gi]);
+                            fmt_field_value(ed, cf[gi], vb, (int)sizeof vb);
+                            draw_knob_cell(&fb, ed, kcx, ktop, ED_PHYS_KNOB_R, pd_editor_field_label(cf[gi]), vb, slider_t(v, mn, mx, 0), 1);
+                        }
                     }
-                    fy += 34;
+                    fy = grid_top + 2.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
             }
             else
@@ -1195,100 +1642,178 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 static const char *const mats[4] = { "Gourd", "Wood", "Metal", "Clay" };
                 if (fy + 28 > top && fy < bot)
                 {
-                    PdRect r = { rx, fy, 250, 28 };
-                    pd_fb_text(&fb, rx - 118, fy + 18, 12.0f, C_DIM, "Material:");
+                    PdRect r = { rx, fy, 290, 28 };
+                    pd_fb_text(&fb, gx, fy + 18, 12.0f, C_DIM, "Material:");
                     pd_fb_fill_round(&fb, r, 5, C_PANEL2); pd_fb_border_round(&fb, r, 5, 1, C_EDGE);
                     pd_fb_text_align(&fb, (PdRect){ r.x + 10, r.y, r.w - 30, r.h }, 12.5f, C_TEXT, 0,
                                      (ed->phys_perc_material >= 0 && ed->phys_perc_material < 4) ? mats[ed->phys_perc_material] : "");
                 }
-                fy += 34;
-                for (gi = 0; gi < 3; gi++)
+                fy += 32;
                 {
-                    if (fy + 28 > top && fy < bot)
+                    float grid_top = fy + 12;
+                    for (gi = 0; gi < 3; gi++)
                     {
-                        pd_editor_field_range(ed, pf[gi], &mn, &mx);
-                        v = pd_editor_field_get(ed, pf[gi]);
-                        fmt_field_value(ed, pf[gi], vb, (int)sizeof vb);
-                        draw_slider(&fb, rx, fy, 250, 28, pd_editor_field_label(pf[gi]), vb, slider_t(v, mn, mx, 0), 1);
+                        float kcx, ktop;
+                        ed_knob_grid_pos(gx, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, gi, &kcx, &ktop);
+                        if (ktop >= top && ktop < bot)
+                        {
+                            pd_editor_field_range(ed, pf[gi], &mn, &mx);
+                            v = pd_editor_field_get(ed, pf[gi]);
+                            fmt_field_value(ed, pf[gi], vb, (int)sizeof vb);
+                            draw_knob_cell(&fb, ed, kcx, ktop, ED_PHYS_KNOB_R, pd_editor_field_label(pf[gi]), vb, slider_t(v, mn, mx, 0), 1);
+                        }
                     }
-                    fy += 34;
+                    fy = grid_top + 1.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
             }
-            /* derived parameters */
-            fy += 10;
-            if (fy + 20 > top && fy < bot)
-                pd_fb_text(&fb, rx - 118, fy + 14, 11.5f, C_DIM, "Derived parameters");
-            fy += 22;
-            if (fam == 1)
-            {
-                PDCymParams cp;
-                pd_engine_cym_derived(&ed->cur.cym, &cp);
-                if (fy + 40 > top && fy < bot)
-                {
-                    snprintf(line, sizeof line, "Pitch scale x%.2f · Wash T60 %.2f s", (double)cp.fMul, (double)cp.midT60);
-                    pd_fb_text(&fb, rx - 118, fy + 14, 12.0f, 0xFF7AC74F, line);
-                    snprintf(line, sizeof line, "Sparkle %.2f s · Brightness %.2f · Metallic %.2f", (double)cp.hiT60, (double)cp.brightness, (double)cp.metallic);
-                    pd_fb_text(&fb, rx - 118, fy + 32, 12.0f, 0xFF7AC74F, line);
-                }
-                fy += 44;
-            }
-            else if (fam == 3)
-            {
-                if (fy + 40 > top && fy < bot)
-                {
-                    snprintf(line, sizeof line, "Pitch %.0f Hz · Decay %.2f s", (double)ed->cur.freq, (double)ed->cur.p1);
-                    pd_fb_text(&fb, rx - 118, fy + 14, 12.0f, 0xFF7AC74F, line);
-                    snprintf(line, sizeof line, "Voice %s", pd_engine_kind_name(ed->cur.kind));
-                    pd_fb_text(&fb, rx - 118, fy + 32, 12.0f, 0xFF7AC74F, line);
-                }
-                fy += 44;
-            }
-            else
-            {
-                PDAcousticParams ap;
-                pd_engine_geom_derived(&ed->cur.geo, &ap);
-                if (fy + 58 > top && fy < bot)
-                {
-                    snprintf(line, sizeof line, "Pitch %.1f Hz · Body %.1f Hz", (double)ap.pitchHz, (double)ap.bodyHz);
-                    pd_fb_text(&fb, rx - 118, fy + 14, 12.0f, 0xFF7AC74F, line);
-                    snprintf(line, sizeof line, "Decay %.2f s · Brightness %.2f · Attack %.2f", (double)ap.t60, (double)ap.brightness, (double)ap.attack);
-                    pd_fb_text(&fb, rx - 118, fy + 32, 12.0f, 0xFF7AC74F, line);
-                    snprintf(line, sizeof line, "Modes %.0f / %.0f / %.0f Hz", (double)ap.mode1, (double)ap.mode2, (double)ap.mode3);
-                    pd_fb_text(&fb, rx - 118, fy + 50, 12.0f, 0xFF7AC74F, line);
-                }
-                fy += 62;
-            }
-            /* mix */
+            /* derived parameters: one square tile per value (firmware-style) */
             fy += 6;
             if (fy + 20 > top && fy < bot)
-                pd_fb_text(&fb, rx - 118, fy + 14, 11.5f, C_DIM, "Mix");
-            fy += 22;
+                pd_fb_text(&fb, gx, fy + 14, 11.5f, C_DIM, "Derived parameters");
+            fy += 18;
+            {
+                static const char *const geo_labels[8] = { "Pitch", "Body", "Decay", "Brightness", "Attack", "Mode 1", "Mode 2", "Mode 3" };
+                static const char *const cym_labels[5] = { "Pitch scale", "Wash T60", "Sparkle", "Brightness", "Metallic" };
+                static const char *const perc_labels[3] = { "Pitch", "Decay", "Voice" };
+                const char *const *labels = geo_labels;
+                char values[8][24];
+                int ntiles = 8, ti;
+                if (fam == 1)
+                {
+                    PDCymParams cp;
+                    pd_engine_cym_derived(&ed->cur.cym, &cp);
+                    labels = cym_labels; ntiles = 5;
+                    snprintf(values[0], 24, "x%.2f", (double)cp.fMul);
+                    snprintf(values[1], 24, "%.2f s", (double)cp.midT60);
+                    snprintf(values[2], 24, "%.2f s", (double)cp.hiT60);
+                    snprintf(values[3], 24, "%.2f", (double)cp.brightness);
+                    snprintf(values[4], 24, "%.2f", (double)cp.metallic);
+                }
+                else if (fam == 3)
+                {
+                    labels = perc_labels; ntiles = 3;
+                    snprintf(values[0], 24, "%.0f Hz", (double)ed->cur.freq);
+                    snprintf(values[1], 24, "%.2f s", (double)ed->cur.p1);
+                    snprintf(values[2], 24, "%s", pd_engine_kind_name(ed->cur.kind));
+                }
+                else
+                {
+                    PDAcousticParams ap;
+                    pd_engine_geom_derived(&ed->cur.geo, &ap);
+                    snprintf(values[0], 24, "%.1f Hz", (double)ap.pitchHz);
+                    snprintf(values[1], 24, "%.1f Hz", (double)ap.bodyHz);
+                    snprintf(values[2], 24, "%.2f s", (double)ap.t60);
+                    snprintf(values[3], 24, "%.2f", (double)ap.brightness);
+                    snprintf(values[4], 24, "%.2f", (double)ap.attack);
+                    snprintf(values[5], 24, "%.0f Hz", (double)ap.mode1);
+                    snprintf(values[6], 24, "%.0f Hz", (double)ap.mode2);
+                    snprintf(values[7], 24, "%.0f Hz", (double)ap.mode3);
+                }
+                for (ti = 0; ti < ntiles; ti++)
+                {
+                    PdRect tr = { gx + (float)(ti % 4) * 102.0f, fy + (float)(ti / 4) * 40.0f, 94, 34 };
+                    if (tr.y + tr.h > top && tr.y < bot)
+                        draw_derived_tile(&fb, tr, labels[ti], values[ti]);
+                }
+                fy += (float)(((ntiles + 3) / 4) * 40 - 6);
+            }
+            /* mix */
+            fy += 4;
+            if (fy + 20 > top && fy < bot)
+                pd_fb_text(&fb, gx, fy + 14, 11.5f, C_DIM, "Mix");
+            fy += 18;
+            /* preset description right under the Mix heading (extra
+               details). Fixed 58px reserve (gap + 3 lines) so the Mix
+               knob hit-testing in pd_editor.c skips it exactly. */
+            {
+                const char *desc = "";
+                float desc_top = fy + 6;
+                if (fam == 0 && ed->phys_item >= 0 && ed->phys_item < PD_DRUM_ITEM_COUNT) desc = PD_DRUM_ITEMS[ed->phys_item].desc;
+                else if (fam == 2 && ed->phys_item >= 0 && ed->phys_item < PD_METAL_ITEM_COUNT) desc = PD_METAL_ITEMS[ed->phys_item].desc;
+                else if (fam == 1 && ed->phys_item >= 0 && ed->phys_item < PD_CYM_ITEM_COUNT) desc = PD_CYM_ITEMS[ed->phys_item].desc;
+                else if (fam == 3 && ed->phys_item >= 0 && ed->phys_item < PD_PERC_ITEM_COUNT) desc = PD_PERC_ITEMS[ed->phys_item].desc;
+                if (desc && desc[0])
+                {
+                    const float desc_w = 408.0f;
+                    char dlines[6][160];
+                    int nlines = 0;
+                    const char *p = desc;
+                    while (*p && nlines < 6)
+                    {
+                        int n = 0;
+                        float w = 0.0f;
+                        while (*p && n < 150)
+                        {
+                            char word[64];
+                            int wn = 0;
+                            float ww;
+                            while (p[wn] && p[wn] != ' ' && wn < 60) { word[wn] = p[wn]; wn++; }
+                            word[wn] = 0;
+                            ww = pd_text_width(word, 11.5f) + (n > 0 ? pd_text_width(" ", 11.5f) : 0.0f);
+                            if (n > 0 && w + ww > desc_w) break;
+                            if (n > 0) { dlines[nlines][n++] = ' '; w += pd_text_width(" ", 11.5f); }
+                            memcpy(dlines[nlines] + n, word, (size_t)wn);
+                            n += wn; w += ww - (n > wn ? pd_text_width(" ", 11.5f) : 0.0f);
+                            p += wn;
+                            while (*p == ' ') p++;
+                            if (w > desc_w) break;
+                        }
+                        dlines[nlines][n] = 0;
+                        nlines++;
+                        if (!*p) break;
+                    }
+                    if (nlines > 0)
+                    {
+                            int li;
+                            for (li = 0; li < nlines; li++)
+                            {
+                                float ly2 = desc_top + 11 + (float)li * 14.0f;
+                                if (ly2 >= top && ly2 <= bot)
+                                    pd_fb_text(&fb, gx, ly2, 11.5f, C_FAINT, dlines[li]);
+                            }
+                    }
+                }
+                fy = desc_top + 38.0f;   /* +10 gap above = 58px reserve total */
+            }
             {
                 static const int mf[3] = { DF_PAN, DF_LEVEL, DF_ENS };
                 static const char *const ml[3] = { "Pan", "Level", "Ensemble" };
                 int mi;
                 float mn, mx, v;
                 char vb[24];
-                for (mi = 0; mi < 3; mi++)
                 {
-                    if (fy + 28 > top && fy < bot)
+                    float grid_top = fy + 12;
+                    for (mi = 0; mi < 3; mi++)
                     {
-                        pd_editor_field_range(ed, mf[mi], &mn, &mx);
-                        v = pd_editor_field_get(ed, mf[mi]);
-                        fmt_field_value(ed, mf[mi], vb, (int)sizeof vb);
-                        draw_slider(&fb, rx, fy, 250, 28, ml[mi], vb, slider_t(v, mn, mx, 0), 1);
+                        float kcx, ktop;
+                        ed_knob_grid_pos(gx, grid_top, ED_PHYS_KNOB_COLS, ED_PHYS_KNOB_CELL_W, ED_PHYS_KNOB_R, mi, &kcx, &ktop);
+                        if (ktop >= top && ktop < bot)
+                        {
+                            pd_editor_field_range(ed, mf[mi], &mn, &mx);
+                            v = pd_editor_field_get(ed, mf[mi]);
+                            fmt_field_value(ed, mf[mi], vb, (int)sizeof vb);
+                            draw_knob_cell(&fb, ed, kcx, ktop, ED_PHYS_KNOB_R, ml[mi], vb, slider_t(v, mn, mx, 0), 1);
+                        }
                     }
-                    fy += 34;
+                    fy = grid_top + 1.0f * ed_knob_grid_step(ED_PHYS_KNOB_R);
                 }
-                if (fy + 30 > top && fy < bot)
-                {
-                    const char *desc = "";
-                    if (fam == 0 && ed->phys_item >= 0 && ed->phys_item < PD_DRUM_ITEM_COUNT) desc = PD_DRUM_ITEMS[ed->phys_item].desc;
-                    else if (fam == 2 && ed->phys_item >= 0 && ed->phys_item < PD_METAL_ITEM_COUNT) desc = PD_METAL_ITEMS[ed->phys_item].desc;
-                    else if (fam == 1 && ed->phys_item >= 0 && ed->phys_item < PD_CYM_ITEM_COUNT) desc = PD_CYM_ITEMS[ed->phys_item].desc;
-                    else if (fam == 3 && ed->phys_item >= 0 && ed->phys_item < PD_PERC_ITEM_COUNT) desc = PD_PERC_ITEMS[ed->phys_item].desc;
-                    (void)desc;
-                }
+            }
+        }
+
+        /* right-column scrollbar: shows when content extends below the
+           fold (all families) and can be dragged/ clicked */
+        {
+            int maxs = ed_phys_max_scroll(fam);
+            if (maxs > 0)
+            {
+                float bh = bot - top;
+                float th = bh * bh / (float)(maxs + bh);
+                float ty;
+                if (th < 24.0f) th = 24.0f;
+                if (th > bh) th = bh;
+                ty = top + (bh - th) * (float)ed->phys_rscroll / (float)maxs;
+                pd_fb_fill_round(&fb, (PdRect){ dx + ED_PD_W - 14, top, 5, bh }, 2, C_TRACK);
+                pd_fb_fill_round(&fb, (PdRect){ dx + ED_PD_W - 14, ty, 5, th }, 2, C_FAINT);
             }
         }
 
@@ -1371,4 +1896,6 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
     }
 
     if (ed->dd_open != DD_NONE) draw_dropdown_list(&fb, ed);
+
+    if (fb.raylib) pd_raylib_end(pixels, fb_width, fb_height);
 }

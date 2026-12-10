@@ -24,20 +24,20 @@
 /* Header: title row, then Name, Category, Programme rows. */
 #define ED_TITLE_Y       8
 #define ED_HDR_NAME_X    96
-#define ED_HDR_NAME_Y    32
+#define ED_HDR_NAME_Y    38
 #define ED_HDR_NAME_W    330
 #define ED_HDR_NAME_H    26
 #define ED_CAT_X         96
-#define ED_CAT_Y         64
+#define ED_CAT_Y         70
 #define ED_CAT_W         330
 #define ED_CAT_H         26
 #define ED_PROG_X        96
-#define ED_PROG_Y        96
+#define ED_PROG_Y        102
 #define ED_PROG_W        330
 #define ED_PROG_H        26
 #define ED_BTN_COPY_X    446
 #define ED_BTN_COPY_W    104
-#define ED_BTN_Y         96
+#define ED_BTN_Y         102
 #define ED_BTN_H         26
 #define ED_BTN_IMPORT_X  622
 #define ED_BTN_IMPORT_W  82
@@ -46,22 +46,22 @@
 #define ED_BTN_FW_X      798
 #define ED_BTN_FW_W      72
 
-#define ED_TAB_Y         130
+#define ED_TAB_Y         142
 #define ED_TAB_H         30
 #define ED_TAB_W         120
 
 /* pads tab */
-#define ED_PADBAR_Y      170
+#define ED_PADBAR_Y      182
 #define ED_PADBAR_H      28
 #define ED_PAD_X0        12
-#define ED_PAD_Y0        206
+#define ED_PAD_Y0        218
 #define ED_PAD_W         206
 #define ED_PAD_H         84
 #define ED_PAD_GAP       10
 
 /* GM tab */
 #define ED_GM_X          12
-#define ED_GM_Y          204
+#define ED_GM_Y          216
 #define ED_GM_W          856
 #define ED_GM_H          376
 #define ED_GM_COLS       5
@@ -69,19 +69,24 @@
 
 /* effects tab */
 #define ED_FX_X          12
-#define ED_FX_Y          182
+#define ED_FX_Y          194
 #define ED_FX_W          856
 #define ED_FX_CARD_W     416
 #define ED_FX_CARD_H     122
-#define ED_FX_CARD_Y2    288
-#define ED_FX_CARD_Y3    394
+#define ED_FX_CARD_Y2    300
+#define ED_FX_CARD_Y3    406
 #define ED_FX_SLIDER_ROW 24
+/* Effects cards hold a row of 3 knob cells (label+value under each knob). */
+#define ED_FX_KNOB_R       20.0f
+#define ED_FX_KNOB_TOP     44.0f   /* knob top offset from card top */
+#define ED_FX_KNOB_CELL_W  138.0f
+#define ED_FX_KNOB_CX0     69.0f   /* first cell center offset from card left */
 
 /* presets tab */
-#define ED_PRE_Y         172
+#define ED_PRE_Y         184
 #define ED_PRE_GROUP_H   24
 #define ED_PRE_BTN_H     30
-#define ED_LIB_Y         484
+#define ED_LIB_Y         496
 #define ED_LIB_H         136
 
 /* copy-preset dialog */
@@ -95,10 +100,18 @@
 #define ED_DZ_Y          60
 #define ED_DZ_W          600
 #define ED_DZ_H          560
+/* Drum Designer knob grid (dropdown rows stay full-width above it). */
+#define ED_DZ_KNOB_R       20.0f
+#define ED_DZ_KNOB_COLS    5
+#define ED_DZ_KNOB_CELL_W  113.0f
+/* Physical Designer right-column knob grid. */
+#define ED_PHYS_KNOB_R       11.0f
+#define ED_PHYS_KNOB_COLS    4
+#define ED_PHYS_KNOB_CELL_W  102.0f
 #define ED_PD_X          90
-#define ED_PD_Y          60
+#define ED_PD_Y          12
 #define ED_PD_W          700
-#define ED_PD_H          520
+#define ED_PD_H          616
 
 #define ED_FB_X          180
 #define ED_FB_Y          110
@@ -117,7 +130,7 @@ enum
 
 enum { FB_NONE, FB_IMPORT, FB_EXPORT_JSON, FB_EXPORT_BIN };
 enum { TF_NONE, TF_PATCHNAME, TF_PADNAME, TF_FBDIR, TF_FBFNAME, TF_PADTITLE, TF_COPYNAME };
-enum { DRAG_NONE, DRAG_SLIDER_PARAM, DRAG_SLIDER_FIELD };
+enum { DRAG_NONE, DRAG_SLIDER_PARAM, DRAG_SLIDER_FIELD, DRAG_PHYS_SCROLL };
 enum { TAB_PRESETS, TAB_PADS, TAB_GM, TAB_EFFECTS, TAB_COUNT };
 enum { DLG_NONE, DLG_DRUM, DLG_PHYS, DLG_COPY };
 
@@ -156,7 +169,9 @@ typedef struct PdEditor
 
     int drag_kind;
     int drag_id;                /* param id or DF field */
-    float drag_track_x0, drag_track_x1;
+    int drag_knob;              /* 1 while a knob drag is active */
+    float drag_start_ly;        /* logical y at knob grab */
+    float drag_start_t;         /* normalized value (0..1) at knob grab */
     int last_click_tick;
     int last_click_id;
 
@@ -164,6 +179,7 @@ typedef struct PdEditor
     int mouse_down;
     int pressed_pad;            /* pad being held for audition, -1 none */
     int flash[16];
+    unsigned midi_seen;         /* last engine note-on seq consumed (flash) */
     int tick_count;
 
     int gm_scroll;
@@ -203,13 +219,20 @@ typedef struct PdEditor
 
     char status[128];
     int status_ticks;
+
+    /* Imported user library (session): blue preset buttons on the
+       Presets tab, grouped by each patch's category. Stored patches are
+       full copies; clicking applies (with edits captured back first). */
+    PDPatch *user_presets;
+    int user_count, user_cap;
+    int user_active;            /* index into user_presets, -1 = factory/none */
 } PdEditor;
 
 typedef struct PdRect { float x, y, w, h; } PdRect;
 
 /* ---- framebuffer rasterizer (pd_editor_draw.c) --------------------------- */
 
-typedef struct { uint32_t *px; int w, h; float sx, sy; } PdFB;
+typedef struct { uint32_t *px; int w, h; float sx, sy; int raylib; } PdFB;
 
 uint32_t pd_rgb(int r, int g, int b);
 uint32_t pd_rgba(int r, int g, int b, int a);
@@ -218,7 +241,51 @@ void pd_fb_fill(PdFB *fb, PdRect r, uint32_t color);
 void pd_fb_fill_round(PdFB *fb, PdRect r, float rad, uint32_t color);
 void pd_fb_border_round(PdFB *fb, PdRect r, float rad, float width, uint32_t color);
 void pd_fb_border(PdFB *fb, PdRect r, float width, uint32_t color);
+void pd_fb_circle(PdFB *fb, float cx, float cy, float r, uint32_t color);
+void pd_fb_ring(PdFB *fb, float cx, float cy, float r, float width, uint32_t color);
+void pd_fb_sector(PdFB *fb, float cx, float cy, float r0, float r1, float a0, float a1, uint32_t color);
+void pd_fb_line(PdFB *fb, float x1, float y1, float x2, float y2, float width, uint32_t color);
+void pd_fb_fill_round_gradient(PdFB *fb, PdRect r, float rad, uint32_t top, uint32_t bottom);
+void pd_fb_circle_gradient(PdFB *fb, float cx, float cy, float r, uint32_t top, uint32_t bottom);
 void pd_fb_blend_pixel(PdFB *fb, int x, int y, uint32_t color, float alpha);
+
+/* Offscreen Raylib renderer lifecycle (src/gui/pd_raylib.c). Declared
+   here without raylib.h so pd_editor.c can call them alongside
+   <windows.h> on Windows. */
+void pd_raylib_acquire(void);
+void pd_raylib_release(void);
+/* Knob grid geometry shared by draw (pd_editor_draw.c) and hit-testing
+   (pd_editor.c) so the two cannot drift apart. A cell is the knob
+   (diameter 2r) plus label+value underneath (30px); grid rows step
+   cell_h + 6px clearance (room for the knob tick marks above). */
+static inline float ed_knob_cell_h(float r) { return 2.0f * r + 30.0f; }
+static inline float ed_knob_grid_step(float r) { return 2.0f * r + 36.0f; }
+static inline void ed_knob_grid_pos(float gx, float gy, int cols, float cell_w, float r, int idx,
+                                    float *cx, float *top)
+{
+    int col = idx % cols, row = idx / cols;
+    *cx = gx + cell_w * 0.5f + (float)col * cell_w;
+    *top = gy + (float)row * ed_knob_grid_step(r);
+}
+
+/* Physical Designer right-column scroll limit (content height minus the
+   visible band between the column top and the actions row). Mirrors the
+   compact no-scroll layout in pd_editor_draw.c: title 32 + dropdowns
+   (32/row + 12 grid gap) + 4-column knob grid + derived tiles
+   (34px rows, 6px gap) + Mix heading/description block (44px) + 12 gap
+   + 1-row Mix knob grid. Total fits the band for every family. */
+static inline int ed_phys_max_scroll(int fam)
+{
+    float step = ed_knob_grid_step(ED_PHYS_KNOB_R);
+    int grid_rows = (fam == 3) ? 1 : 2;
+    int derived_rows = (fam == 3) ? 1 : 2;
+    int content = 32 + (fam == 3 ? 44 : 76) + (int)(grid_rows * step) +
+                  (24 + derived_rows * 40 - 6) + (4 + 18 + 44 + 12) + (int)step;
+    int band = ED_PD_H - 56 - 92;
+    int mx = content - band;
+    return mx > 0 ? mx : 0;
+}
+
 float pd_text_width(const char *s, float size);
 void pd_fb_text(PdFB *fb, float x, float y_baseline, float size, uint32_t color, const char *s);
 void pd_fb_text_align(PdFB *fb, PdRect r, float size, uint32_t color, int align, const char *s);
@@ -260,6 +327,10 @@ float pd_editor_to_logical_y(PdEditor *ed, int py);
 const char *pd_editor_pad_display_name(PdEditor *ed, int pad);
 int pd_editor_pad_is_edited(PdEditor *ed, int pad);
 void pd_editor_set_program(PdEditor *ed, int prog);
+/* Imported preset library (session). Active index or -1. */
+int  pd_editor_user_active(PdEditor *ed);
+void pd_editor_user_apply(PdEditor *ed, int idx);
+void pd_editor_user_remove(PdEditor *ed, int idx);
 int pd_editor_inst_index_for_pad(PdEditor *ed, int pad);
 
 #endif
