@@ -39,12 +39,14 @@
 #define ED_BTN_COPY_W    104
 #define ED_BTN_Y         102
 #define ED_BTN_H         26
+/* Import/Export sit on the Name row (same Y as the Name field). */
 #define ED_BTN_IMPORT_X  622
 #define ED_BTN_IMPORT_W  82
 #define ED_BTN_EXPORT_X  710
 #define ED_BTN_EXPORT_W  82
 #define ED_BTN_FW_X      798
 #define ED_BTN_FW_W      72
+#define ED_BTN_IO_Y      ED_HDR_NAME_Y
 
 #define ED_TAB_Y         142
 #define ED_TAB_H         30

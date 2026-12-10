@@ -2259,9 +2259,9 @@ void pd_editor_mouse(PdEditor *ed, int px, int py, int button, int down)
         ed_set_focus(ed, TF_COPYNAME);
         return;
     }
-    if (ed_in_rect(lx, ly, ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_IMPORT); return; }
-    if (ed_in_rect(lx, ly, ED_BTN_EXPORT_X, ED_BTN_Y, ED_BTN_EXPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_EXPORT_JSON); return; }
-    if (ed_in_rect(lx, ly, ED_BTN_FW_X, ED_BTN_Y, ED_BTN_FW_W, ED_BTN_H)) { ed_fb_open(ed, FB_EXPORT_BIN); return; }
+    if (ed_in_rect(lx, ly, ED_BTN_IMPORT_X, ED_BTN_IO_Y, ED_BTN_IMPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_IMPORT); return; }
+    if (ed_in_rect(lx, ly, ED_BTN_EXPORT_X, ED_BTN_IO_Y, ED_BTN_EXPORT_W, ED_BTN_H)) { ed_fb_open(ed, FB_EXPORT_JSON); return; }
+    if (ed_in_rect(lx, ly, ED_BTN_FW_X, ED_BTN_IO_Y, ED_BTN_FW_W, ED_BTN_H)) { ed_fb_open(ed, FB_EXPORT_BIN); return; }
 
     /* tabs */
     {

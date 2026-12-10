@@ -976,9 +976,9 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         pd_fb_text(&fb, r.x + r.w - 22, r.y + 18, 12.0f, C_DIM, "\xE2\x96\xBC");
     }
     draw_button(&fb, ed, (PdRect){ ED_BTN_COPY_X, ED_BTN_Y, ED_BTN_COPY_W, ED_BTN_H }, "Copy preset", 1);
-    draw_button(&fb, ed, (PdRect){ ED_BTN_IMPORT_X, ED_BTN_Y, ED_BTN_IMPORT_W, ED_BTN_H }, "Import .pd", 1);
-    draw_button(&fb, ed, (PdRect){ ED_BTN_EXPORT_X, ED_BTN_Y, ED_BTN_EXPORT_W, ED_BTN_H }, "Export .pd", 1);
-    draw_button(&fb, ed, (PdRect){ ED_BTN_FW_X, ED_BTN_Y, ED_BTN_FW_W, ED_BTN_H }, "Export FW", 1);
+    draw_button(&fb, ed, (PdRect){ ED_BTN_IMPORT_X, ED_BTN_IO_Y, ED_BTN_IMPORT_W, ED_BTN_H }, "Import .pd", 1);
+    draw_button(&fb, ed, (PdRect){ ED_BTN_EXPORT_X, ED_BTN_IO_Y, ED_BTN_EXPORT_W, ED_BTN_H }, "Export .pd", 1);
+    draw_button(&fb, ed, (PdRect){ ED_BTN_FW_X, ED_BTN_IO_Y, ED_BTN_FW_W, ED_BTN_H }, "Export FW", 1);
     /* divider line below the Export FW button row */
     pd_fb_fill(&fb, (PdRect){ 12, ED_BTN_Y + ED_BTN_H + 6, ED_W - 24, 1 }, C_EDGE);
 
