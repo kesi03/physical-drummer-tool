@@ -47,6 +47,10 @@ jobs:
         run: cmake --build build --config Release -j
 
       - name: Test
+        # Headless runners have no GL window: use the software rasterizer
+        # fallback (InitWindow otherwise segfaults in test_editor).
+        env:
+          PD_NO_RAYLIB: "1"
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Package (Linux)
