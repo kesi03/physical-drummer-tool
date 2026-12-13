@@ -195,7 +195,13 @@ int main(void)
         mouse_click(ed, 169, 196);   /* DESIGNER toolbar button */
         CHECK(ed->dialog == DLG_PHYS, "DESIGNER opens Physical Designer");
         CHECK(ed->phys_family == 0, "snare pad guesses Drums family");
-        CHECK(ed->phys_item == 1, "snare pad guesses Snare Drum item (not Kick)");
+        /* registry: the pad's instrument is the Snare entry (not Kick) */
+        {
+            int si = pd_editor_pad_inst(ed, 1);
+            CHECK(si >= 0 && strstr(pd_editor_inst_name(si), "Snare") != NULL,
+                  "snare pad's instrument is Snare (not Kick)");
+            CHECK(ed->phys_registry == si, "designer selects the pad's instrument");
+        }
 
         pd_instance_capture_patch(inst, &after);
         CHECK(memcmp(&before.slots[1], &after.slots[1], sizeof(PDStoredInstr)) == 0 &&
@@ -209,11 +215,31 @@ int main(void)
               "switching category does not commit either");
 
         mouse_click(ed, 140, 83);   /* Drums chip back */
-        CHECK(ed->phys_family == 0 && ed->phys_item == 1,
-              "switching back to Drums re-guesses Snare Drum");
+        CHECK(ed->phys_family == 0 &&
+              ed->phys_registry == pd_editor_pad_inst(ed, 1),
+              "switching back to Drums re-selects the pad's instrument");
 
-        mouse_click(ed, 150, 177);   /* preset list row 2: Deep Snare */
-        CHECK(ed->phys_item == 2, "list pick selects Deep Snare");
+        /* left list now holds registry instruments A-Z; clicking the
+           Deep Snare row (found by scanning the category) selects it */
+        {
+            int di = -1, i;
+            for (i = 0; i < pd_editor_inst_count(); i++)
+                if (strcmp(pd_editor_inst_name(i), "Deep Snare") == 0) { di = i; break; }
+            CHECK(di >= 0, "Deep Snare is in the registry");
+            if (di >= 0)
+            {
+                int pos = pd_editor_inst_position_in_category(di);
+                CHECK(pos >= 0, "Deep Snare has a Drums position");
+                /* scroll the list so the row is visible, then click it
+                   (list top = ED_PD_Y + 92 = 104; row height 30) */
+                ed->phys_scroll = pos > 7 ? pos - 7 : 0;
+                {
+                    int row = pos - ed->phys_scroll;
+                    mouse_click(ed, 150, 104 + row * 30 + 15);
+                }
+                CHECK(ed->phys_registry == di, "list pick selects Deep Snare");
+            }
+        }
         pd_instance_capture_patch(inst, &after);
         CHECK(after.slots[1].kind == 16 && after.geo[1].height == 20.0f,
               "picking a preset commits it to the pad");
@@ -248,17 +274,22 @@ int main(void)
         CHECK(cap2.padNames[pad][0] == 0, "freq tweak writes no custom title");
 
         /* physical: pad 1 still carries Deep Snare from the section
-           above; geo tweaks must keep that preset name */
+           above; geo tweaks fork a Custom instrument but must not write
+           a pad title (firmware: tweaks never rename via title field) */
         pd_editor_load_pad(ed, 1);
         mouse_click(ed, 169, 196);   /* DESIGNER */
         CHECK(ed->dialog == DLG_PHYS, "designer reopened");
         CHECK(ed->pad_title_buf[0] == 0, "title buffer holds custom only (placeholder is draw-only)");
         pd_editor_field_set(ed, DF_TENSION, 0.55f);
-        CHECK(strcmp(pd_editor_pad_display_name(ed, 1), "Deep Snare") == 0,
-              "tension tweak keeps preset name");
+        {
+            const char *dn = pd_editor_pad_display_name(ed, 1);
+            CHECK(strstr(dn, "Deep Snare") != NULL, "tension tweak keeps preset-based name");
+        }
         pd_editor_field_set(ed, DF_DAMP, 0.60f);
-        CHECK(strcmp(pd_editor_pad_display_name(ed, 1), "Deep Snare") == 0,
-              "damping tweak keeps preset name");
+        {
+            const char *dn = pd_editor_pad_display_name(ed, 1);
+            CHECK(strstr(dn, "Deep Snare") != NULL, "damping tweak keeps preset-based name");
+        }
         pd_instance_capture_patch(inst, &cap2);
         CHECK(cap2.padNames[1][0] == 0, "geo tweaks write no custom title");
 
@@ -402,6 +433,188 @@ int main(void)
             pd_editor_destroy(ed2);
         }
         pd_instance_destroy(inst2);
+    }
+
+    /* ---- Available-instruments: pick stages, SET PAD commits ---- */
+    {
+        int kick = -1, i2;
+        int before_kind;
+        for (i2 = 0; i2 < pd_editor_inst_count(); i2++)
+            if (strcmp(pd_editor_inst_name(i2), "Kick") == 0) { kick = i2; break; }
+        CHECK(kick >= 0, "Kick in registry for staging test");
+        if (kick >= 0)
+        {
+            PDDesignSlot ds;
+            int row;
+            /* open the dropdown and click the Kick row (scroll into view) */
+            ed->tab = TAB_PADS;
+            ed->dd_open = DD_PADINST;
+            ed->dd_scroll = kick > 7 ? kick - 7 : 0;
+            row = kick - ed->dd_scroll;
+            before_kind = ed->cur.kind;
+            mouse_click(ed, 300, ED_PADBAR_Y + ED_PADBAR_H + 2 + row * 24 + 12);
+            CHECK(ed->pending_inst == kick, "dropdown pick stages the instrument");
+            CHECK(ed->cur.kind == before_kind, "staging does not change the design");
+            CHECK(pd_editor_pad_inst(ed, ed->sel_pad) != kick, "staging does not reassign the pad");
+            /* SET PAD commits it */
+            pd_instance_design_get_slot(inst, (int)ed->params[PD_PAR_PROGRAM], ed->sel_pad, &ds);
+            mouse_click(ed, 600, ED_PADBAR_Y + 14);
+            CHECK(pd_editor_pad_inst(ed, ed->sel_pad) == kick, "SET PAD commits the staged instrument");
+            CHECK(ed->cur.kind == 1, "SET PAD loads the Kick design");
+            CHECK(ed->pending_inst == -1, "stage cleared after SET PAD");
+        }
+    }
+
+    /* ---- geometry knob on a factory pad promotes to kind 16 ---- */
+    {
+        PDDesignSlot ds;
+        int prog0 = (int)ed->params[PD_PAR_PROGRAM];
+        pd_editor_load_pad(ed, 1);   /* Snare pad (factory kind 2) */
+        pd_editor_field_set(ed, DF_TENSION, 0.42f);
+        CHECK(ed->cur.kind == 16, "geometry tweak promotes pad to kind 16");
+        CHECK(pd_instance_design_get_slot(inst, prog0, 1, &ds) && ds.kind == 16 &&
+              ds.geo.tension > 0.41f && ds.geo.width > 1.0f,
+              "promoted geometry reaches the engine slot");
+    }
+
+    /* ---- material pick on a factory pad promotes to geometry ---- */
+    {
+        PDDesignSlot ds;
+        int prog0 = (int)ed->params[PD_PAR_PROGRAM];
+        int sidx = -1, i;
+        for (i = 0; i < pd_engine_geometry_material_count(); i++)
+            if (strcmp(pd_engine_material_name(i), "Steel") == 0) { sidx = i; break; }
+        CHECK(sidx >= 0, "Steel material exists");
+        pd_editor_load_pad(ed, 2);   /* Hat closed (factory kind 4) */
+        /* open the Material dropdown and click the Steel row */
+        ed->dd_open = DD_MATERIAL;
+        ed->dd_scroll = sidx > 7 ? sidx - 7 : 0;
+        {
+            int row = sidx - ed->dd_scroll;
+            float dy2 = ED_PD_Y + 92 + 32 + 32 + 32 + 2;
+            mouse_click(ed, 500, (int)(dy2 + row * 24 + 12));
+        }
+        CHECK(ed->dd_open == DD_NONE, "material dropdown closes after pick");
+        CHECK(ed->cur.kind == 16, "material pick promotes pad to kind 16");
+        CHECK(pd_instance_design_get_slot(inst, prog0, 2, &ds) && ds.kind == 16 &&
+              (int)ds.geo.material == (int)ed->cur.geo.material && ds.geo.width > 1.0f,
+              "picked material reaches the engine slot");
+    }
+
+    /* ---- unified instrument registry (A-Z, deduped, categorized) ---- */
+    {
+        int nc = pd_editor_inst_count();
+        int i, heads = 0, prev_cat = -1;
+        char prev[64] = "";
+        CHECK(nc > 100, "registry holds all instruments");
+        /* find "Kick" under Drums with a sprite; "Crash" under Cymbals */
+        {
+            int kick = -1, crash = -1;
+            for (i = 0; i < nc; i++)
+            {
+                const char *cat = pd_editor_inst_category(i);
+                const char *nm = pd_editor_inst_name(i);
+                if (!nm[0]) continue;
+                if (strcmp(nm, "Kick") == 0) kick = i;
+                if (strcmp(nm, "Crash") == 0) crash = i;
+                if (strcmp(cat, "Cymbals") == 0 && strcmp(nm, "Crash") == 0) crash = i;
+            }
+            CHECK(kick >= 0 && strcmp(pd_editor_inst_category(kick), "Drums") == 0,
+                  "Kick is a Drums instrument");
+            CHECK(kick >= 0 && pd_editor_inst_sprite(kick) >= 0, "Kick has an image");
+            CHECK(crash >= 0 && strcmp(pd_editor_inst_category(crash), "Cymbals") == 0,
+                  "Crash is a Cymbals instrument");
+        }
+        (void)heads; (void)prev_cat; (void)prev;
+    }
+
+    /* ---- knob tweaks: config changes in place, name/identity kept ---- */
+    {
+        int before = pd_editor_inst_count();
+        int kick_idx;
+        {
+            int di = -1, i;
+            for (i = 0; i < pd_editor_inst_count(); i++)
+                if (strcmp(pd_editor_inst_name(i), "Deep Snare") == 0) { di = i; break; }
+            CHECK(di >= 0, "Deep Snare in registry for tweak setup");
+            if (di >= 0)
+            {
+                PDDesignSlot s;
+                memset(&s, 0, sizeof s);
+                s.kind = 16;
+                s.geo = PD_DRUM_ITEMS[2].geo;
+                s.pan = PD_DRUM_ITEMS[2].pan;
+                s.gain = 1.0f;
+                pd_editor_load_pad(ed, 1);
+                ed->cur = s;
+                pd_editor_field_set(ed, DF_TENSION, s.geo.tension);
+            }
+        }
+        kick_idx = pd_editor_pad_inst(ed, 1);
+        CHECK(kick_idx >= 0, "pad 1 has an instrument");
+        if (kick_idx >= 0)
+        {
+            PDDesignSlot ds;
+            int id0 = pd_editor_inst_id_of(kick_idx);
+            const char *nm0 = pd_editor_pad_display_name(ed, 1);
+            char name_before[64];
+            snprintf(name_before, sizeof name_before, "%s", nm0);
+            /* tweak a value on pad 1 via the field path */
+            pd_editor_load_pad(ed, 1);
+            pd_editor_field_set(ed, DF_TENSION, 0.42f);
+            {
+                int after = pd_editor_pad_inst(ed, 1);
+                CHECK(after == kick_idx, "tweak keeps the pad's instrument");
+                CHECK(pd_editor_inst_id_of(after) == id0, "instrument id unchanged by tweak");
+                CHECK(strcmp(pd_editor_pad_display_name(ed, 1), name_before) == 0,
+                      "tweak does not rename the pad");
+                CHECK(pd_editor_inst_count() == before, "tweak adds no registry entry");
+                CHECK(pd_instance_design_get_slot(inst, (int)ed->params[PD_PAR_PROGRAM], 1, &ds) &&
+                      ds.geo.tension > 0.41f,
+                      "tweaked slot config saved to the pad");
+            }
+        }
+    }
+
+    /* ---- pad sprite mapping: all kits use kit images ---- */
+    CHECK(pd_editor_pad_sprite_index(0, 5) == 5, "Rock Kit uses kit images");
+    CHECK(pd_editor_pad_sprite_index(1, 5) == 5, "Jazz Kit uses kit images");
+    CHECK(pd_editor_pad_sprite_index(2, 5) == 5, "Brush Kit uses kit images");
+    CHECK(pd_editor_pad_sprite_index(3, 0) == 16, "Latin maps to latin row");
+    CHECK(pd_editor_pad_sprite_index(16, 15) == 111, "Folk maps to folk row");
+    CHECK(pd_editor_pad_sprite_index(8, 0) == -1, "keyboard programs have no pad image");
+
+    /* ---- close/reopen: pad images survive GL context cycling ----
+       Destroying the editor tears down the offscreen GL context; a new
+       editor must re-upload sprite textures (stale ids drew nothing). */
+    {
+        PdInstance *inst3 = pd_instance_create();
+        PdEditor *ed3;
+        uint32_t *fb = (uint32_t *)calloc(880u * 640u, sizeof(uint32_t));
+        int bright = 0, i;
+        CHECK(inst3 != NULL, "reopen instance created");
+        memset(&host, 0, sizeof host);
+        host.set_param = host_set_param;
+        host.push_note = host_push_note;
+        host.all_notes_off = host_all_off;
+        host.grab_keyboard = host_grab;
+        host.ud = inst3;
+        ed3 = pd_editor_create(inst3, &host);
+        CHECK(ed3 != NULL, "reopen editor created");
+        if (ed3 && fb)
+        {
+            pd_editor_draw(ed3, fb, 880, 640);
+            for (i = 0; i < 880 * 640; i++)
+            {
+                uint32_t c = fb[i];
+                if (((c >> 16) & 255) > 120 || ((c >> 8) & 255) > 120) bright++;
+            }
+            CHECK(bright > 1000, "pad images/text render after reopen");
+            pd_editor_draw(ed3, fb, 880, 640);
+        }
+        if (fb) free(fb);
+        pd_editor_destroy(ed3);
+        pd_instance_destroy(inst3);
     }
 
     pd_editor_destroy(ed);

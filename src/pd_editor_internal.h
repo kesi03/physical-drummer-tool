@@ -66,8 +66,17 @@
 #define ED_GM_Y          216
 #define ED_GM_W          856
 #define ED_GM_H          376
-#define ED_GM_COLS       5
-#define ED_GM_ROW_H      27
+#define ED_GM_COLS       4
+/* GM cells reuse the pad geometry (206x84, 10px gap): 4 cols x 4 rows
+   visible, scrolled one row (4 notes) at a time over 47 notes. */
+#define ED_GM_CELL_W     ED_PAD_W
+#define ED_GM_CELL_H     ED_PAD_H
+#define ED_GM_CELL_GAP   ED_PAD_GAP
+#define ED_GM_ROW_STEP   (ED_PAD_H + ED_PAD_GAP)
+#define ED_GM_ROW_H      ED_GM_ROW_STEP
+/* GM paging: pages of 4 rows (16 notes). 47 notes = 3 pages. */
+#define ED_GM_PAGE_ROWS  4
+#define ED_GM_PAGES      3
 
 /* effects tab */
 #define ED_FX_X          12
@@ -197,6 +206,16 @@ typedef struct PdEditor
     char phys_name[16][40];
     char phys_draft_name[40];
     int phys_draft_valid;
+    /* Unified instrument identity per pad (registry index, -1 = none).
+       Set whenever a pad gets its instrument (factory, blue preset,
+       Available/Physical pick, designer kind change); drives the pad
+       name and image together with the slot config. */
+    int pad_inst[16];
+    int phys_draft_inst;        /* registry index drafted in the designers */
+    int phys_registry;          /* selected registry row in the left list */
+    int pad_inst_dirty[16];     /* cur diverged from pad_inst entry (fork on commit) */
+    int pending_inst;           /* Available-instruments pick awaiting SET PAD (-1 none) */
+    int inst_next_id;           /* unique-id counter for user instruments */
     int phys_scroll;            /* preset-list rows */
     int phys_rscroll;           /* right-column scroll (px) */
     int phys_perc_size_tenths;  /* 0 = use preset size */
@@ -249,6 +268,13 @@ void pd_fb_sector(PdFB *fb, float cx, float cy, float r0, float r1, float a0, fl
 void pd_fb_line(PdFB *fb, float x1, float y1, float x2, float y2, float width, uint32_t color);
 void pd_fb_fill_round_gradient(PdFB *fb, PdRect r, float rad, uint32_t top, uint32_t bottom);
 void pd_fb_circle_gradient(PdFB *fb, float cx, float cy, float r, uint32_t top, uint32_t bottom);
+/* Blit a 48x48 RGBA sprite cell (alpha-blended). */
+void pd_fb_image(PdFB *fb, float x, float y, float w, float h, const unsigned char *rgba48);
+/* Pad -> sprite cell: 0..15 kit, 16..111 percussion rows; GM notes use
+   pd_editor_gm_sprite_index (0..47 for notes 35..81). */
+int pd_editor_pad_sprite_index(int program, int pad);
+int pd_editor_gm_sprite_index(int program, int note);
+
 void pd_fb_blend_pixel(PdFB *fb, int x, int y, uint32_t color, float alpha);
 
 /* Offscreen Raylib renderer lifecycle (src/gui/pd_raylib.c). Declared
@@ -334,5 +360,22 @@ int  pd_editor_user_active(PdEditor *ed);
 void pd_editor_user_apply(PdEditor *ed, int idx);
 void pd_editor_user_remove(PdEditor *ed, int idx);
 int pd_editor_inst_index_for_pad(PdEditor *ed, int pad);
+/* Unified instrument registry (A-Z, deduped). */
+int pd_editor_inst_count(void);
+const char *pd_editor_inst_name(int idx);
+const char *pd_editor_inst_category(int idx);   /* Drums/Cymbals/Metals/Percussion/Custom */
+int pd_editor_inst_sprite(int idx);             /* sprite cell index or -1 */
+int pd_editor_pad_inst(PdEditor *ed, int pad);  /* registry index for pad, -1 none */
+/* User instrument lifecycle (fork-on-edit): returns the new registry
+   index or -1. The slot is copied in; the entry lives in Custom. */
+int pd_editor_inst_add_user(PdEditor *ed, const char *name, int category, const PDDesignSlot *slot);
+int pd_editor_inst_id_of(int idx);              /* stable unique id, -1 invalid */
+int pd_editor_inst_for_id(int id);              /* registry index or -1 */
+void pd_editor_inst_touch(PdEditor *ed, int pad); /* mark pad diverged (fork on commit) */
+/* Left-list helpers for the Physical Designer (registry by category). */
+int pd_editor_inst_for_category(int cat, int nth);  /* nth-th registry index in cat, -1 none */
+int pd_editor_inst_category_count(int cat);
+/* position (0-based) of a registry index within its category, -1 none */
+int pd_editor_inst_position_in_category(int idx);
 
 #endif

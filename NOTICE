@@ -28,7 +28,14 @@ This product includes software developed by others:
   source: assets/fonts/Inter-Medium-subset.ttf. Used by the Raylib
   editor renderer.
 
+* Instrument pad icons (assets/percussion/*.png): manually processed
+  98x98 transparent-background images (kit-, latin-, wood-, salsa-,
+  metal-, orch-, folk-, gm-), embedded for the editor in
+  src/gui/pd_sprite_kit.h / pd_sprite_perc.h / pd_sprite_gm.h
+  (resized to 48x48 RGBA; transparency composited over the pad body).
+
 * Raylib 5.5 (third_party/raylib/, src/ + build system only), by Ramon
   Santamaria and contributors, released under the zlib/libpng license
   (see third_party/raylib/LICENSE). Used as an offscreen renderer for
   the editor; its bundled GLFW is built from source.
+

@@ -34,6 +34,9 @@ void pd_raylib_end(uint32_t *pixels, int fb_w, int fb_h);
 /* Convert our 0xAARRGGBB colors to Raylib Color. */
 Color pd_raylib_color(uint32_t argb);
 
+/* Cached 48x48 RGBA texture upload (invalidated with the GL context). */
+void pd_raylib_draw_image_48(float x_px, float y_px, float w_px, float h_px, const unsigned char *rgba48);
+
 /* Raylib-font text helpers (framebuffer-pixel space). The embedded
    Inter subset is used when loaded, else Raylib's default font.
    pd_raylib_draw_text takes a baseline y (editor convention). */

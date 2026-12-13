@@ -13,6 +13,9 @@
 #include "pd_phys_presets.h"
 #include "gui/pd_font.h"
 #include "gui/pd_raylib.h"
+#include "gui/pd_sprite_kit.h"
+#include "gui/pd_sprite_perc.h"
+#include "gui/pd_sprite_gm.h"
 
 #define COL(r, g, b) pd_rgb(r, g, b)
 static const uint32_t C_BG       = 0xFF17191D;
@@ -414,6 +417,120 @@ void pd_fb_circle_gradient(PdFB *fb, float cx, float cy, float r, uint32_t top, 
                 fb_stamp(fb, x, y, lerp_color(top, bottom, t));
             }
         }
+}
+
+void pd_fb_image(PdFB *fb, float x, float y, float w, float h, const unsigned char *rgba48)
+{
+    int sx0, sy0, sx1, sy1, ix, iy;
+    if (!rgba48 || w <= 0.0f || h <= 0.0f) return;
+    sx0 = (int)floorf(x * fb->sx); sx1 = (int)ceilf((x + w) * fb->sx);
+    sy0 = (int)floorf(y * fb->sy); sy1 = (int)ceilf((y + h) * fb->sy);
+    if (sx0 < 0) sx0 = 0;
+    if (sy0 < 0) sy0 = 0;
+    if (sx1 > fb->w) sx1 = fb->w;
+    if (sy1 > fb->h) sy1 = fb->h;
+    if (fb->raylib)
+    {
+        /* texture cache lives in the Raylib backend so it is invalidated
+           with the GL context (window close/reopen) */
+        pd_raylib_draw_image_48(x * fb->sx, y * fb->sy, w * fb->sx, h * fb->sy, rgba48);
+        return;
+    }
+    for (iy = sy0; iy < sy1; iy++)
+    {
+        float v = ((iy + 0.5f) / fb->sy - y) / h;
+        int ty = (int)(v * 48.0f);
+        if (ty < 0) ty = 0;
+        if (ty > 47) ty = 47;
+        for (ix = sx0; ix < sx1; ix++)
+        {
+            float u = ((ix + 0.5f) / fb->sx - x) / w;
+            int tx = (int)(u * 48.0f);
+            const unsigned char *sp;
+            uint32_t c;
+            float a;
+            if (tx < 0) tx = 0;
+            if (tx > 47) tx = 47;
+            sp = rgba48 + ((size_t)ty * 48u + (size_t)tx) * 4u;
+            a = (float)sp[3] / 255.0f;
+            if (a <= 0.001f) continue;
+            /* match the cell's dark background into the pad body so the
+               image blends instead of showing a black box */
+            {
+                uint32_t sr = sp[0], sg = sp[1], sb = sp[2];
+                uint32_t dr = 43, dg = 48, db = 55;   /* pad body mid tone */
+                float wgt = a;
+                uint32_t rr = (uint32_t)(sr * wgt + dr * (1.0f - wgt) + 0.5f);
+                uint32_t gg = (uint32_t)(sg * wgt + dg * (1.0f - wgt) + 0.5f);
+                uint32_t bb = (uint32_t)(sb * wgt + db * (1.0f - wgt) + 0.5f);
+                fb_stamp(fb, ix, iy, 0xFF000000u | (rr << 16) | (gg << 8) | bb);
+            }
+        }
+    }
+}
+
+/* Pad -> sprite cell. Program ids are the engine enum (pd_program):
+   0 Rock, 1 Jazz, 2 Brush -> kit row (0..15);
+   3 Latin, 4 Wood, 5 Metal, 6 Salsa, 7 Orchestral, 16 Folk ->
+   percussion rows latin 16..31, wood 32..47, salsa 48..63,
+   metal 64..79, orch 80..95, folk 96..111 (file order in
+   pd_sprite_perc.h). */
+int pd_editor_pad_sprite_index(int program, int pad)
+{
+    if (pad < 0 || pad > 15) return -1;
+    switch (program)
+    {
+    case 0: case 1: case 2: return pad;        /* rock/jazz/brush -> kit */
+    case 3: return 16 + pad;                    /* latin */
+    case 4: return 32 + pad;                    /* wood */
+    case 5: return 64 + pad;                    /* metal */
+    case 6: return 48 + pad;                    /* salsa */
+    case 7: return 80 + pad;                    /* orchestral */
+    case 16: return 96 + pad;                   /* folk */
+    default: return -1;
+    }
+}
+
+/* GM note -> cell in pd_sprite_gm.h (file order: gm-35 .. gm-81, with
+   gm-56b after gm-56 before gm-57: index = note-35, except notes
+   57..81 shift one later slot). */
+int pd_editor_gm_sprite_index(int program, int note)
+{
+    (void)program;
+    if (note < 35 || note > 81) return -1;
+    return (note - 35) + (note >= 57 ? 1 : 0);
+}
+
+static const unsigned char *pd_sprite_cell(int idx)
+{
+    if (idx < 0) return NULL;
+    if (idx >= 200)
+    {
+        int gi = idx - 200;
+        if (gi >= 0 && gi < PD_SPRITE_GM_COUNT) return PD_SPRITE_GM_RGBA[gi];
+        return NULL;
+    }
+    if (idx < PD_SPRITE_COUNT) return PD_SPRITE_RGBA[idx];
+    idx -= PD_SPRITE_COUNT;
+    if (idx >= 0 && idx < PD_SPRITE_PERC_COUNT) return PD_SPRITE_PERC_RGBA[idx];
+    return NULL;
+}
+
+static const unsigned char *pd_pad_sprite_cell(PdEditor *ed, int prog, int pad)
+{
+    int inst = pd_editor_pad_inst(ed, pad);
+    if (inst >= 0)
+    {
+        const unsigned char *c = pd_sprite_cell(pd_editor_inst_sprite(inst));
+        if (c) return c;
+    }
+    return pd_sprite_cell(pd_editor_pad_sprite_index(prog, pad));
+}
+
+static const unsigned char *pd_gm_sprite_cell(int idx)
+{
+    if (idx < 0 || idx >= PD_SPRITE_GM_COUNT) return NULL;
+    return PD_SPRITE_GM_RGBA[idx];
 }
 
 /* ---- text ------------------------------------------------------------------ */
@@ -860,7 +977,9 @@ void pd_editor_dd_geometry(PdEditor *ed, float *x, float *y, float *w, float *h,
         break;
     }
     case DD_SHAPE: case DD_MATERIAL: case DD_CYM_PROFILE: case DD_CYM_MATERIAL: case DD_PERC_MATERIAL:
-        bx = ED_PD_X + 390; by = ED_PD_Y + 92 - (float)ed->phys_rscroll + (ed->dd_open == DD_MATERIAL || ed->dd_open == DD_CYM_MATERIAL ? 74 : 40); bw = 290;
+        /* popup below its field row: title(32) then rows of 32px
+           (+2 gap): first dropdown at +64+2, second at +96+2 */
+        bx = ED_PD_X + 390; by = ED_PD_Y + 92 - (float)ed->phys_rscroll + (ed->dd_open == DD_MATERIAL || ed->dd_open == DD_CYM_MATERIAL ? 98 : 66); bw = 290;
         break;
     default: break;
     }
@@ -1058,7 +1177,8 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
             /* instrument dropdown */
             {
                 PdRect r = { 230, ED_PADBAR_Y, 296, ED_PADBAR_H };
-                int idx = pd_editor_inst_index_for_pad(ed, ed->sel_pad);
+                int idx = ed->pending_inst >= 0 ? ed->pending_inst
+                                                : pd_editor_pad_inst(ed, ed->sel_pad);
                 const char *txt = idx >= 0 ? "" : "Available instruments";
                 char buf[80];
                 if (idx >= 0)
@@ -1136,7 +1256,18 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                         tmp[--n] = 0;
                         memcpy(tmp + n, "...", 4);
                     }
-                    pd_fb_text_align(&fb, (PdRect){ x + 6, y + 18, r.w - 12, 22 }, size, sel ? C_TEXT : C_DIM, 1, tmp);
+                    pd_fb_text_align(&fb, (PdRect){ x + 6, y + 8, r.w - 12, 20 }, size, sel ? C_TEXT : C_DIM, 1, tmp);
+                }
+                {
+                    const unsigned char *cell = pd_pad_sprite_cell(ed, prog, i);
+                    if (cell)
+                    {
+                        float iw = 56.0f, ih = 56.0f;
+                        float ix0 = x + (r.w - iw) * 0.5f;
+                        float iy0 = y + 28.0f;
+                        if (iy0 + ih > y + r.h - 20.0f) { ih = (y + r.h - 20.0f) - iy0; iw = ih; ix0 = x + (r.w - iw) * 0.5f; }
+                        pd_fb_image(&fb, ix0, iy0, iw, ih, cell);
+                    }
                 }
                 snprintf(note, sizeof note, "NOTE %d · %c", 84 + i, "1234QWERASDFZXCV"[i]);
                 pd_fb_text_align(&fb, (PdRect){ x + 6, y + r.h - 22, r.w - 12, 16 }, 10.5f, C_FAINT, 1, note);
@@ -1185,9 +1316,10 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
         int prog2 = prog;
         if (pd_engine_is_pad_program(prog2))
         {
-            float ly0 = ED_GM_Y;
+            float gy0 = ED_TAB_Y + ED_TAB_H + 10;   /* 182 */
+            float ly0 = gy0 + 26;                   /* 208: first pad row */
             int note;
-            pd_fb_text(&fb, 12, ED_TAB_Y + ED_TAB_H + 18, 12.0f, C_DIM, "INCOMING MIDI NOTES 35-81 PLAY THESE - CLICK TO AUDITION");
+            pd_fb_text(&fb, 12, gy0 + 14, 12.0f, C_DIM, "INCOMING MIDI NOTES 35-81 PLAY THESE - CLICK TO AUDITION");
             for (note = 35; note <= 81; note++)
             {
                 int idx = note - 35;
@@ -1195,13 +1327,12 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                 int row = idx / ED_GM_COLS - ed->gm_scroll;
                 float x, y;
                 PdRect r;
-                char numbuf[8];
+                char numbuf[32];
                 int edited = 0, j;
-                if (row < 0) continue;
-                x = ED_GM_X + col * (ED_GM_W / ED_GM_COLS) + 3;
-                y = ly0 + row * ED_GM_ROW_H + 2;
-                if (y + ED_GM_ROW_H > ED_GM_Y + ED_GM_H) continue;
-                r.x = x; r.y = y; r.w = ED_GM_W / ED_GM_COLS - 6; r.h = ED_GM_ROW_H - 4;
+                if (row < 0 || row > 3) continue;
+                x = ED_GM_X + col * (ED_GM_CELL_W + ED_GM_CELL_GAP);
+                y = ly0 + row * ED_GM_ROW_STEP;
+                r.x = x; r.y = y; r.w = ED_GM_CELL_W; r.h = ED_GM_CELL_H;
                 for (j = 0; j < 16; j++)
                 {
                     /* GM link: a designed pad whose GM notes include this note */
@@ -1217,14 +1348,48 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
                             edited = 1;
                     }
                 }
-                pd_fb_fill_round(&fb, r, 5, C_PANEL);
-                pd_fb_border_round(&fb, r, 5, edited ? 1.5f : 1.0f, edited ? 0xFF7AC74F : C_EDGE);
-                snprintf(numbuf, sizeof numbuf, "%d", note);
-                pd_fb_text(&fb, x + 8, y + 15, 11.5f, edited ? 0xFF7AC74F : C_ACCENT, numbuf);
-                pd_fb_text(&fb, x + 34, y + 15, 12.0f, C_TEXT, pd_engine_gm_name(note));
+                /* pad-style cell: 3D body, name, image, note line */
+                {
+                    uint32_t body_top = 0xFF363D47, body_bot = 0xFF22262E;
+                    pd_fb_fill_round(&fb, (PdRect){ x + 3, y + 4, r.w, r.h }, 8,
+                                     fb.raylib ? pd_rgba(0, 0, 0, 110) : 0xFF0B0C0F);
+                    pd_fb_fill_round_gradient(&fb, r, 8, body_top, body_bot);
+                    pd_fb_fill(&fb, (PdRect){ x + 8, y + 2, r.w - 16, 1 },
+                               fb.raylib ? pd_rgba(255, 255, 255, 46) : 0xFF4A515C);
+                    pd_fb_fill(&fb, (PdRect){ x + 8, y + r.h - 3, r.w - 16, 1 },
+                               fb.raylib ? pd_rgba(0, 0, 0, 90) : 0xFF14161A);
+                    pd_fb_border_round(&fb, r, 8, edited ? 1.5f : 1.0f, edited ? 0xFF7AC74F : C_EDGE);
+                }
+                snprintf(numbuf, sizeof numbuf, "%s", pd_engine_gm_name(note));
+                pd_fb_text_align(&fb, (PdRect){ x + 6, y + 8, r.w - 12, 20 }, 13.0f,
+                                 edited ? 0xFF7AC74F : C_TEXT, 1, numbuf);
+                {
+                    const unsigned char *gcell = pd_gm_sprite_cell(pd_editor_gm_sprite_index(prog2, note));
+                    if (gcell)
+                    {
+                        float gs = 72.0f;
+                        float gx0 = x + (r.w - gs) * 0.5f;
+                        float gy2 = y + 24.0f;
+                        if (gy2 + gs > y + r.h - 18.0f) { gs = (y + r.h - 18.0f) - gy2; gx0 = x + (r.w - gs) * 0.5f; }
+                        if (gs > 8.0f) pd_fb_image(&fb, gx0, gy2, gs, gs, gcell);
+                    }
+                }
+                snprintf(numbuf, sizeof numbuf, "NOTE %d", note);
+                pd_fb_text_align(&fb, (PdRect){ x + 6, y + r.h - 22, r.w - 12, 16 }, 10.5f,
+                                 edited ? 0xFF7AC74F : C_FAINT, 1, numbuf);
             }
             pd_fb_text(&fb, 12, ED_GM_Y + ED_GM_H + 22, 11.5f, C_FAINT,
-                       "A green outline means you have designed the pad that plays this note. Scroll to see all 47.");
+                       "A green outline means you have designed the pad that plays this note.");
+            /* paging controls (also wheel-scrollable) */
+            {
+                float py = ED_GM_Y + ED_GM_H + 10;
+                int page = ed->gm_scroll / ED_GM_PAGE_ROWS;
+                char pbuf[32];
+                draw_button(&fb, ed, (PdRect){ 430, py, 90, 26 }, "< Prev", ed->gm_scroll > 0);
+                draw_button(&fb, ed, (PdRect){ 620, py, 90, 26 }, "Next >", ed->gm_scroll < 8);
+                snprintf(pbuf, sizeof pbuf, "Page %d / %d", page + 1, ED_GM_PAGES);
+                pd_fb_text_align(&fb, (PdRect){ 520, py, 100, 26 }, 12.0f, C_DIM, 1, pbuf);
+            }
         }
     }
     else if (ed->tab == TAB_EFFECTS)
@@ -1500,32 +1665,33 @@ void pd_editor_draw(PdEditor *ed, uint32_t *pixels, int fb_width, int fb_height)
             }
         }
 
-        /* preset list (left) */
+        /* instrument list (left): all registry instruments in the
+           selected category, A-Z */
         {
-            int count = fam == 0 ? PD_DRUM_ITEM_COUNT : fam == 2 ? PD_METAL_ITEM_COUNT :
-                        fam == 1 ? PD_CYM_ITEM_COUNT : PD_PERC_ITEM_COUNT;
+            int cat = (fam == 1) ? 1 : (fam == 2) ? 2 : (fam == 3) ? 3 : 0;
+            int count = pd_editor_inst_category_count(cat);
             float ly0 = dy + 92;
             int row;
             pd_fb_fill_round(&fb, (PdRect){ dx + 12, ly0 - 4, 248, 454 }, 6, C_PANEL2);
             pd_fb_border_round(&fb, (PdRect){ dx + 12, ly0 - 4, 248, 454 }, 6, 1, C_EDGE);
             for (row = 0; row < 15; row++)
             {
-                int idx = ed->phys_scroll + row;
+                int nth = ed->phys_scroll + row;
+                int inst = pd_editor_inst_for_category(cat, nth);
                 float ry = ly0 + row * 30.0f;
                 PdRect r;
-                const char *nm = "";
-                if (idx >= count) break;
-                if (fam == 0) nm = PD_DRUM_ITEMS[idx].name;
-                else if (fam == 2) nm = PD_METAL_ITEMS[idx].name;
-                else if (fam == 1) nm = PD_CYM_ITEMS[idx].name;
-                else nm = PD_PERC_ITEMS[idx].name;
+                const char *nm;
+                int on;
+                if (inst < 0) break;
+                nm = pd_editor_inst_name(inst);
                 r.x = dx + 16; r.y = ry; r.w = 240; r.h = 26;
-                if (idx == ed->phys_item)
+                on = (inst == ed->phys_registry);
+                if (on)
                 {
                     pd_fb_fill_round(&fb, r, 5, C_BTN_HOV);
                     pd_fb_border_round(&fb, r, 5, 1.5f, 0xFF7AC74F);
                 }
-                pd_fb_text(&fb, r.x + 10, ry + 18, 12.0f, idx == ed->phys_item ? C_TEXT : C_DIM, nm);
+                pd_fb_text(&fb, r.x + 10, ry + 18, 12.0f, on ? C_TEXT : C_DIM, nm);
             }
             /* scrollbar */
             if (count > 15)

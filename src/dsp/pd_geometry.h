@@ -91,19 +91,22 @@ typedef struct
     float mode1, mode2, mode3;       /* Hz */
 } PDAcousticParams;
 
-/* material: brightness x, body Q x, ring time x, partial stretch (1 = ideal) */
-typedef struct { float bright, q, t60, stretch; } PDMaterialSpec;
+/* material: brightness x, body Q x, ring time x, partial stretch (1 = ideal),
+   pitch x (shell stiffness/density: stiffer+lighter shells pitch higher).
+   The pitch multiplier matters: without it every wood pitched identically
+   and Maple/Birch/Oak swaps were inaudible on drums. */
+typedef struct { float bright, q, t60, stretch, pitch; } PDMaterialSpec;
 
 static const PDMaterialSpec PD_MATERIALS[MATERIAL_COUNT] =
 {
-    /* maple     */ { 1.00f, 1.0f, 1.00f, 1.00f },
-    /* birch     */ { 1.10f, 0.9f, 0.90f, 1.00f },
-    /* mahogany  */ { 0.80f, 1.1f, 1.15f, 1.00f },
-    /* oak       */ { 0.95f, 1.0f, 0.85f, 1.00f },
-    /* steel     */ { 1.50f, 1.8f, 2.00f, 1.08f },
-    /* brass     */ { 1.35f, 1.6f, 1.80f, 1.06f },
-    /* aluminium */ { 1.40f, 1.5f, 1.50f, 1.05f },
-    /* acrylic   */ { 1.20f, 0.7f, 0.80f, 1.00f },
+    /* maple     */ { 1.00f, 1.00f, 1.00f, 1.00f, 1.000f },
+    /* birch     */ { 1.18f, 0.85f, 0.84f, 1.00f, 1.070f },
+    /* mahogany  */ { 0.74f, 1.15f, 1.22f, 0.99f, 0.910f },
+    /* oak       */ { 0.92f, 0.95f, 0.80f, 1.00f, 0.970f },
+    /* steel     */ { 1.55f, 1.90f, 2.10f, 1.08f, 1.100f },
+    /* brass     */ { 1.38f, 1.65f, 1.85f, 1.06f, 1.050f },
+    /* aluminium */ { 1.45f, 1.60f, 1.55f, 1.05f, 1.160f },
+    /* acrylic   */ { 1.15f, 0.60f, 0.72f, 1.00f, 1.030f },
 };
 
 static const float PD_SHAPE_RATIOS[SHAPE_COUNT][3] =
@@ -115,15 +118,17 @@ static const float PD_SHAPE_RATIOS[SHAPE_COUNT][3] =
     /* tube     */ { 1.00f, 2.05f, 3.10f },
 };
 
-/* alloy: brightness x, ring time x, metal character x */
-typedef struct { float bright, t60, metal; } PDCymMaterialSpec;
+/* alloy: brightness x, ring time x, metal character x, pitch x. Alloys are
+   the cymbal equivalent of drum materials: without a pitch factor and with
+   only +-10% spreads, B20/B8/brass/nickel swaps were inaudible. */
+typedef struct { float bright, t60, metal, pitch; } PDCymMaterialSpec;
 
 static const PDCymMaterialSpec PD_CYM_MATERIALS[CYM_MAT_COUNT] =
 {
-    /* B20 bronze     */ { 1.00f, 1.00f, 1.00f },
-    /* B8 bronze      */ { 0.95f, 0.88f, 0.95f },
-    /* brass          */ { 1.12f, 0.80f, 1.10f },
-    /* nickel silver  */ { 1.05f, 0.95f, 1.05f },
+    /* B20 bronze     */ { 1.00f, 1.00f, 1.00f, 1.000f },
+    /* B8 bronze      */ { 0.82f, 0.72f, 0.78f, 0.940f },
+    /* brass          */ { 1.22f, 0.62f, 1.28f, 1.060f },
+    /* nickel silver  */ { 1.10f, 0.82f, 1.38f, 1.110f },
 };
 
 /* typical starting points: diameter cm, thickness mm, then the factory
@@ -167,12 +172,13 @@ static PDGeometry pd_geom_clean(const PDGeometry *g)
 static float pd_geom_area(const PDGeometry *g)   { return g->width * g->height; }
 static float pd_geom_volume(const PDGeometry *g) { return g->width * g->height * g->depth; }
 
-/* larger drum -> lower, higher tension -> higher */
+/* larger drum -> lower, higher tension -> higher, stiffer/lighter shell -> higher */
 static float pd_geom_pitch(const PDGeometry *g)
 {
     float area = pd_geom_area(g);
     if (area < 1.0f) area = 1.0f;
-    return (7000.0f * pd_geom_sqrt(g->tension + 0.05f)) / pd_geom_sqrt(area);
+    return (7000.0f * pd_geom_sqrt(g->tension + 0.05f)) / pd_geom_sqrt(area)
+           * PD_MATERIALS[g->material].pitch;
 }
 
 /* larger shell -> lower resonance (kept in a range the filters can use) */
@@ -263,9 +269,9 @@ static void pd_cym_calculate(const PDCymGeometry *in, PDCymParams *p)
     float edge = 0.85f + 0.30f * g.strike;
     float bell = pd_clampf(g.bell + (0.5f - g.strike) * 0.35f, 0.0f, 1.0f);
 
-    p->fMul = b->fMul / sizeRel * (0.92f + 0.16f * thickRel);
-    p->midT60 = b->midT60 * sizeT * washT * (1.0f / pd_geom_sqrt(thickRel)) * (0.90f + 0.20f * g.strike);
-    p->hiT60 = b->hiT60 * sizeT * washT * (1.0f / thickRel) * (0.90f + 0.20f * g.strike);
+    p->fMul = b->fMul / sizeRel * (0.92f + 0.16f * thickRel) * m->pitch;
+    p->midT60 = b->midT60 * sizeT * washT * (1.0f / pd_geom_sqrt(thickRel)) * (0.90f + 0.20f * g.strike) * m->t60;
+    p->hiT60 = b->hiT60 * sizeT * washT * (1.0f / thickRel) * (0.90f + 0.20f * g.strike) * m->t60;
     p->brightness = pd_clampf(b->bright * m->bright * (0.75f + 0.30f * thickRel) * edge, 0.05f, 1.5f);
     p->metallic = pd_clampf(b->metal * m->metal * (0.65f + 0.50f * (1.0f - g.wash)) *
                             (0.95f + 0.10f * (1.0f - g.strike)), 0.05f, 1.5f);

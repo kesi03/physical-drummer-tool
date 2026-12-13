@@ -4,9 +4,15 @@ Copied from `apps/physical-drummer/firmware/physical-drummer/` in the
 FM Vibe Apps tree (the VIBE FM firmware app), Apache-2.0 — see the
 repo-root `LICENSE`.
 
-Headers copied **verbatim**: `envelope.h`, `karplus.h`, `modal.h`,
-`body_models.h`, `cymbal_bank.h`, `reverb.h`, `pd_geometry.h`,
-`presets.h`.
+Headers copied **verbatim**: `envelope.h`, `karplus.h`,
+`body_models.h`, `cymbal_bank.h`, `pd_geometry.h`, `presets.h`.
+
+Headers copied verbatim except for the Handpan tuning fix (made in
+both this repo and the firmware app): `modal.h` (Handpan partials
+rebalanced to {1, .30, .16, .07} with shorter upper T60s, so the
+fundamental stays dominant) and `reverb.h` (comb feedback capped at
+0.55+0.25·space instead of 0.70+0.26·space, so sustained pitched
+tones are not coloured by comb resonances).
 
 Headers with deliberate, minimal modifications for plugin use:
 

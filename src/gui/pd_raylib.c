@@ -20,6 +20,21 @@ static RenderTexture2D rl_rt;
 static int rl_rt_w, rl_rt_h;
 static Font rl_font;           /* embedded Inter subset; id==0 -> default font */
 static int rl_font_ok;
+/* Per-cell GPU texture cache, keyed by source pointer. Must be cleared
+   whenever the GL context is destroyed, or stale ids draw nothing. */
+static const unsigned char *rl_tex_src[160];
+static Texture2D rl_tex[160];
+static int rl_tex_n;
+
+static void rl_tex_clear(void)
+{
+    int i;
+    for (i = 0; i < rl_tex_n; i++)
+        if (rl_tex[i].id) UnloadTexture(rl_tex[i]);
+    memset(rl_tex_src, 0, sizeof rl_tex_src);
+    memset(rl_tex, 0, sizeof rl_tex);
+    rl_tex_n = 0;
+}
 
 Color pd_raylib_color(uint32_t argb)
 {
@@ -93,6 +108,7 @@ void pd_raylib_release(void)
     if (rl_refcount > 0) rl_refcount--;
     if (rl_refcount == 0 && rl_ready)
     {
+        rl_tex_clear();
         if (rl_font_ok) UnloadFont(rl_font);
         rl_font_ok = 0;
         memset(&rl_font, 0, sizeof rl_font);
@@ -172,6 +188,31 @@ float pd_raylib_measure_text(const char *s, float font_px)
        DrawText compensates with spacing = fontSize/10 (its baseSize).
        Mirror that here or glyphs overlap. */
     return MeasureTextEx(GetFontDefault(), s, font_px, font_px * 0.1f).x;
+}
+
+void pd_raylib_draw_image_48(float x_px, float y_px, float w_px, float h_px, const unsigned char *rgba48)
+{
+    int ci;
+    Texture2D *slot = NULL;
+    Image img;
+    if (!rl_ready || !rgba48 || w_px <= 0.0f || h_px <= 0.0f) return;
+    for (ci = 0; ci < rl_tex_n; ci++)
+        if (rl_tex_src[ci] == rgba48) { slot = &rl_tex[ci]; break; }
+    if (!slot && rl_tex_n < 160)
+    {
+        slot = &rl_tex[rl_tex_n];
+        rl_tex_src[rl_tex_n] = rgba48;
+        rl_tex_n++;
+        img.data = (void *)rgba48;
+        img.width = 48; img.height = 48; img.mipmaps = 1;
+        img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+        *slot = LoadTextureFromImage(img);
+    }
+    if (!slot || !slot->id) return;
+    DrawTexturePro(*slot,
+                   (Rectangle){ 0, 0, 48, 48 },
+                   (Rectangle){ x_px, y_px, w_px, h_px },
+                   (Vector2){ 0, 0 }, 0.0f, WHITE);
 }
 
 void pd_raylib_draw_text(float x_px, float y_baseline_px, float font_px, Color color, const char *s)
